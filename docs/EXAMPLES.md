@@ -194,7 +194,9 @@ This is the most important section. router-cli works like Cisco IOS-XR / Juniper
    Nothing on the router changes yet.
 2. **Check**: `show configuration changes` shows exactly what you changed.
 3. **Commit**: `commit` checks everything, writes the FreeBSD files (`rc.conf`, `pf.conf`,
-   `dnsmasq.conf`, `frr.conf`) and applies them live. If anything fails, *nothing* is changed.
+   `dnsmasq.conf`, `frr.conf`) and applies them live. If a live step fails, the CLI
+   attempts to restore the previous files and live settings. Live rollback is best-effort:
+   check service status and network connectivity after a failure.
 4. **Save**: `write memory` makes the current configuration the startup configuration.
 
 ```cli
@@ -1472,6 +1474,23 @@ router# show ip route
 ```
 
 Remove: `no router rip`.
+
+### If FRR fails to start
+
+The router must have the FRR package installed. Run these commands as `root` on the
+affected router (not in the router CLI):
+
+```sh
+pkg info | grep '^frr'
+service frr status
+ps axww | grep '[f]rr'
+tail -n 100 /var/log/messages
+```
+
+The generated `frr_daemons` list includes `mgmtd`, `zebra`, `staticd`, and the enabled
+routing daemons. If a commit times out, save the full error and the service/log output;
+a timeout does not identify which daemon or operation is stuck. The CLI attempts to
+roll back, but confirm the live processes and routes rather than assuming they are unchanged.
 
 ---
 

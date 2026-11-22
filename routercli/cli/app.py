@@ -198,7 +198,8 @@ class Session:
         self.flush()
         res = self.store.commit(cfg, comment=comment, confirm_minutes=confirm_minutes, force=force)
         if not res.get("ok"):
-            self.error("% Commit failed; configuration NOT applied, system unchanged:\n" + res.get("error", ""))
+            self.error("% Commit failed; rollback was attempted. Check system state and service status:\n" +
+                       res.get("error", ""))
         for w in res.get("warnings", []):
             if w not in warnings:
                 self.print(f"% Warning: {w}")

@@ -150,7 +150,7 @@ def frr_daemons(cfg: RouterConfig) -> list:
         d.append("ripd")
     if cfg.bgp:
         d.append("bgpd")
-    return ["zebra", "staticd"] + d if d else []
+    return ["mgmtd", "zebra", "staticd"] + d if d else []
 
 
 def render_block(cfg: RouterConfig) -> str:

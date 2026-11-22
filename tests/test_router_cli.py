@@ -112,7 +112,7 @@ class TestEndToEnd(SandboxCase):
         frr = self.read("usr/local/etc/frr/frr.conf")
         self.assertIn("network 192.168.1.0/24 area 0", frr)
         self.assertIn("neighbor 192.0.2.1 remote-as 65001", frr)
-        self.assertIn('frr_daemons="zebra staticd ospfd bgpd"', self.read("etc/rc.conf"))
+        self.assertIn('frr_daemons="mgmtd zebra staticd ospfd bgpd"', self.read("etc/rc.conf"))
 
     def test_9_no_forms_and_untouched_interfaces(self):
         self.cli("configure terminal", "banner motd Hello", "ip name-server 1.1.1.1 9.9.9.9", "commit", "end")

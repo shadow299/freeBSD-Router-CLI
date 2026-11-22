@@ -346,7 +346,8 @@ def live_steps(old: RouterConfig, new: RouterConfig, changed: set) -> list:
 
     if render_frr.enabled(new) and (paths.FRR_CONF in changed or
                                     render_rcconf.frr_daemons(old) != render_rcconf.frr_daemons(new)):
-        steps.append(Step("restart FRR", ["service", "frr", "restart"]))
+        action = "restart" if render_frr.enabled(old) else "start"
+        steps.append(Step(f"{action} FRR", ["service", "frr", action]))
     elif render_frr.enabled(old) and not render_frr.enabled(new):
         steps.append(Step("stop FRR", ["service", "frr", "onestop"], tolerate=True))
     return steps

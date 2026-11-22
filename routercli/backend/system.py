@@ -55,8 +55,13 @@ class Runner:
             if check:
                 raise CommandError(argv, 127, f"{argv[0]}: not found")
             return Result(127, f"{argv[0]}: not found")
-        except subprocess.TimeoutExpired:
-            raise CommandError(argv, -1, f"timed out after {timeout}s")
+        except subprocess.TimeoutExpired as exc:
+            parts = []
+            for output in (exc.stdout, exc.stderr):
+                if output:
+                    parts.append(output.decode(errors="replace") if isinstance(output, bytes) else output)
+            detail = "\n".join(parts).strip()
+            raise CommandError(argv, -1, f"timed out after {timeout}s" + (f"\n{detail}" if detail else ""))
         out = (cp.stdout or "") + (cp.stderr or "")
         if check and cp.returncode != 0:
             raise CommandError(argv, cp.returncode, out)
