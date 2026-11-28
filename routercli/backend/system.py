@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 
 from routercli.backend import paths
@@ -48,21 +49,41 @@ class Runner:
             return Result(0, "", skipped=True)
         if self.sandbox and shutil.which(argv[0], path=SAFE_ENV["PATH"]) is None:
             return Result(0, f"(sandbox: {argv[0]} not available, skipped)", skipped=True)
-        try:
-            cp = subprocess.run(argv, input=input_, capture_output=True, text=True,
-                                timeout=timeout, env=SAFE_ENV, stdin=None if input_ else subprocess.DEVNULL)
-        except FileNotFoundError:
-            if check:
-                raise CommandError(argv, 127, f"{argv[0]}: not found")
-            return Result(127, f"{argv[0]}: not found")
-        except subprocess.TimeoutExpired as exc:
-            parts = []
-            for output in (exc.stdout, exc.stderr):
-                if output:
-                    parts.append(output.decode(errors="replace") if isinstance(output, bytes) else output)
-            detail = "\n".join(parts).strip()
-            raise CommandError(argv, -1, f"timed out after {timeout}s" + (f"\n{detail}" if detail else ""))
-        out = (cp.stdout or "") + (cp.stderr or "")
+        with ExitStack() as stack:
+            # FRR daemons can inherit service output descriptors after the service exits.
+            file_capture = argv[:2] == ["service", "frr"]
+            if file_capture:
+                stdout = stack.enter_context(tempfile.TemporaryFile(mode="w+t", encoding="utf-8"))
+                stderr = stack.enter_context(tempfile.TemporaryFile(mode="w+t", encoding="utf-8"))
+                capture = {"stdout": stdout, "stderr": stderr}
+            else:
+                capture = {"capture_output": True}
+            try:
+                cp = subprocess.run(argv, input=input_, text=True, timeout=timeout, env=SAFE_ENV,
+                                    stdin=None if input_ else subprocess.DEVNULL, **capture)
+            except FileNotFoundError:
+                if check:
+                    raise CommandError(argv, 127, f"{argv[0]}: not found")
+                return Result(127, f"{argv[0]}: not found")
+            except subprocess.TimeoutExpired as exc:
+                if file_capture:
+                    stdout.seek(0)
+                    stderr.seek(0)
+                    outputs = (stdout.read() or exc.stdout, stderr.read() or exc.stderr)
+                else:
+                    outputs = (exc.stdout, exc.stderr)
+                parts = []
+                for output in outputs:
+                    if output:
+                        parts.append(output.decode(errors="replace") if isinstance(output, bytes) else output)
+                detail = "\n".join(parts).strip()
+                raise CommandError(argv, -1, f"timed out after {timeout}s" + (f"\n{detail}" if detail else ""))
+            if file_capture:
+                stdout.seek(0)
+                stderr.seek(0)
+                out = stdout.read() + stderr.read()
+            else:
+                out = (cp.stdout or "") + (cp.stderr or "")
         if check and cp.returncode != 0:
             raise CommandError(argv, cp.returncode, out)
         return Result(cp.returncode, out)

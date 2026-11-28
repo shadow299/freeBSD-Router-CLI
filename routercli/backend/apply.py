@@ -150,6 +150,22 @@ def _norm(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not l.startswith(("# Generated", "! Generated")))
 
 
+def managed_frr_daemons():
+    try:
+        return render_rcconf.managed_frr_daemons(read_file(paths.RC_CONF))
+    except ValueError as exc:
+        raise ApplyError(f"cannot reconcile FRR: {exc}") from exc
+
+
+def frr_config_drift(cfg: RouterConfig, managed_frr) -> bool:
+    if managed_frr is None:
+        return False
+    if managed_frr != render_rcconf.frr_daemons(cfg):
+        return True
+    return (render_frr.enabled(cfg) and
+            _norm(read_file(paths.FRR_CONF)) != _norm(render_frr.render(cfg)))
+
+
 def backup(files) -> str:
     dest = os.path.join(paths.BACKUP_DIR, time.strftime("%Y%m%d-%H%M%S"))
     os.makedirs(dest, exist_ok=True)
@@ -304,7 +320,7 @@ def _wait_exit(runner: Runner, pattern: str, timeout: float = 15.0) -> None:
     time.sleep(1)
 
 
-def live_steps(old: RouterConfig, new: RouterConfig, changed: set) -> list:
+def live_steps(old: RouterConfig, new: RouterConfig, changed: set, managed_frr=None) -> list:
     steps = []
     old_host = f"{old.hostname}.{old.domain_name}" if old.domain_name else old.hostname
     new_host = f"{new.hostname}.{new.domain_name}" if new.domain_name else new.hostname
@@ -344,12 +360,19 @@ def live_steps(old: RouterConfig, new: RouterConfig, changed: set) -> list:
     elif old.ntp_servers and not new.ntp_servers:
         steps.append(Step("stop ntpd", ["service", "ntpd", "onestop"], tolerate=True))
 
-    if render_frr.enabled(new) and (paths.FRR_CONF in changed or
-                                    render_rcconf.frr_daemons(old) != render_rcconf.frr_daemons(new)):
+    old_frr_daemons = render_rcconf.frr_daemons(old)
+    if managed_frr is not None:
+        old_frr_daemons += [d for d in managed_frr if d not in old_frr_daemons]
+    new_frr_daemons = render_rcconf.frr_daemons(new)
+    if render_frr.enabled(new) and (paths.FRR_CONF in changed or old_frr_daemons != new_frr_daemons):
         action = "restart" if render_frr.enabled(old) else "start"
         steps.append(Step(f"{action} FRR", ["service", "frr", action]))
-    elif render_frr.enabled(old) and not render_frr.enabled(new):
-        steps.append(Step("stop FRR", ["service", "frr", "onestop"], tolerate=True))
+        for daemon in reversed(old_frr_daemons):
+            if daemon not in new_frr_daemons:
+                steps.append(Step(f"stop FRR {daemon}", ["service", "frr", "onestop", daemon]))
+    elif old_frr_daemons and not render_frr.enabled(new):
+        for daemon in ["watchfrr", *reversed(old_frr_daemons)]:
+            steps.append(Step(f"stop FRR {daemon}", ["service", "frr", "onestop", daemon]))
     return steps
 
 
@@ -362,6 +385,19 @@ def run_steps(runner: Runner, steps: list, best_effort: bool = False) -> None:
                 if st.wait_exit:
                     _wait_exit(runner, st.wait_exit)
         except CommandError as exc:
+            if (len(st.argv) == 4 and st.argv[:3] == ["service", "frr", "onestop"] and
+                    exc.rc == 1 and f"{st.argv[3]} not running?" in exc.output):
+                continue
+            if (st.argv == ["service", "frr", "start"] and exc.rc == 1 and
+                    "watchfrr already running?" in exc.output):
+                try:
+                    runner.run(["service", "frr", "restart"])
+                    continue
+                except CommandError as restart_exc:
+                    if not (st.tolerate or best_effort):
+                        raise ApplyError(f"step '{st.desc}' failed: {exc}\n"
+                                         f"FRR restart also failed: {restart_exc}") from restart_exc
+                    continue
             if st.fallback:
                 try:
                     runner.run(st.fallback)
@@ -386,6 +422,7 @@ def commit(new: RouterConfig, user: str, comment: str = "", runner: Optional[Run
     if full:
         old = RouterConfig()
 
+    managed_frr = managed_frr_daemons()
     files = render_all(new)
     validate_files(runner, files)
     changed = {p for p, c in files.items() if _norm(read_file(p)) != _norm(c)}
@@ -394,7 +431,7 @@ def commit(new: RouterConfig, user: str, comment: str = "", runner: Optional[Run
     for path in sorted(changed):
         write_rendered(path, files[path])
 
-    steps = live_steps(old, new, changed)
+    steps = live_steps(old, new, changed, managed_frr)
     try:
         run_steps(runner, steps)
     except ApplyError:

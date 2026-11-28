@@ -153,6 +153,36 @@ def frr_daemons(cfg: RouterConfig) -> list:
     return ["mgmtd", "zebra", "staticd"] + d if d else []
 
 
+def managed_frr_daemons(text: str):
+    """Return the FRR daemon list from our managed block, or None if absent."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.startswith(BEGIN[:30])]
+    if not starts:
+        return None
+    if len(starts) != 1:
+        raise ValueError("multiple router-cli managed rc.conf blocks")
+    ends = [i for i, line in enumerate(lines) if line.startswith(END[:30]) and i > starts[0]]
+    if len(ends) != 1:
+        raise ValueError("invalid router-cli managed rc.conf block")
+    block = lines[starts[0] + 1:ends[0]]
+    enable = [line for line in block if line.startswith("frr_enable=")]
+    daemons = [line for line in block if line.startswith("frr_daemons=")]
+    if len(enable) != 1 or len(daemons) > 1:
+        raise ValueError("invalid managed FRR settings in rc.conf")
+    if enable[0] == 'frr_enable="NO"' and not daemons:
+        return []
+    if enable[0] != 'frr_enable="YES"' or len(daemons) != 1:
+        raise ValueError("invalid managed FRR settings in rc.conf")
+    match = re.fullmatch(r'frr_daemons="([a-z0-9 ]+)"', daemons[0])
+    if not match:
+        raise ValueError("invalid managed FRR daemon list in rc.conf")
+    names = match.group(1).split()
+    allowed = {"mgmtd", "zebra", "staticd", "ospfd", "ripd", "bgpd"}
+    if not names or len(names) != len(set(names)) or not set(names) <= allowed:
+        raise ValueError("unsupported managed FRR daemon list in rc.conf")
+    return names
+
+
 def render_block(cfg: RouterConfig) -> str:
     lines = [BEGIN]
     lines += [f"{k}={_q(v)}" for k, v in render_vars(cfg)]

@@ -1473,7 +1473,8 @@ router# show ip rip status
 router# show ip route
 ```
 
-Remove: `no router rip`.
+Remove: `no router rip`, then `commit` to apply the change. A commit also reconciles
+the managed FRR daemon settings if they were left out of sync by an interrupted commit.
 
 ### If FRR fails to start
 
@@ -1491,6 +1492,12 @@ The generated `frr_daemons` list includes `mgmtd`, `zebra`, `staticd`, and the e
 routing daemons. If a commit times out, save the full error and the service/log output;
 a timeout does not identify which daemon or operation is stuck. The CLI attempts to
 roll back, but confirm the live processes and routes rather than assuming they are unchanged.
+FRR service output is captured to temporary files because daemonized FRR processes can
+keep inherited output pipes open after the service command exits.
+Avoid interrupting a commit: an interrupted operation may leave FRR running even if the
+running configuration was not updated. If a later first start reports that watchfrr is
+already running, router-cli retries with an FRR restart; check the service and routing
+state if that restart fails.
 
 ---
 

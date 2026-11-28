@@ -86,7 +86,9 @@ def cmd_commit(req: dict) -> dict:
     with apply.state_lock():
         pending = apply.load_json(paths.PENDING_CONFIRM)
         running = apply.load_config(paths.RUNNING)
-        if running and running.to_dict() == cfg.to_dict() and not req.get("force"):
+        managed_frr = apply.managed_frr_daemons()
+        frr_drift = apply.frr_config_drift(cfg, managed_frr)
+        if running and running.to_dict() == cfg.to_dict() and not req.get("force") and not frr_drift:
             if pending and not minutes:
                 os.unlink(paths.PENDING_CONFIRM)
                 _syslog(f"commit confirmed by {_user()}")
