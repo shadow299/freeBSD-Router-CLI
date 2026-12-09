@@ -18,9 +18,9 @@ import subprocess
 import sys
 import time
 
-from routercli.backend import apply, paths
+from routercli.backend import apply, failover, paths
 from routercli.backend.system import CommandError, Runner, write_atomic
-from routercli.config.model import ConfigError, RouterConfig
+from routercli.config.model import ConfigError, RouterConfig, is_dialer_name
 
 MAX_INPUT = 8 * 1024 * 1024
 
@@ -30,14 +30,6 @@ EXEC = {
     "pf-rules": (["pfctl", "-v", "-s", "rules"], False),
     "pf-nat": (["pfctl", "-s", "nat"], False),
     "pf-info": (["pfctl", "-s", "info"], False),
-    "ospf-neighbor": (["vtysh", "-c", "show ip ospf neighbor"], False),
-    "ospf-interface": (["vtysh", "-c", "show ip ospf interface"], False),
-    "ospf-database": (["vtysh", "-c", "show ip ospf database"], False),
-    "rip-status": (["vtysh", "-c", "show ip rip status"], False),
-    "rip-routes": (["vtysh", "-c", "show ip rip"], False),
-    "bgp-summary": (["vtysh", "-c", "show bgp summary"], False),
-    "bgp-table": (["vtysh", "-c", "show bgp ipv4 unicast"], False),
-    "frr-route": (["vtysh", "-c", "show ip route"], False),
     "logging": (["tail", "-n", "200", "/var/log/messages"], False),
     "ppp-log": (["tail", "-n", "100", paths.PPP_LOG], False),
     "clear-nat": (["pfctl", "-F", "states"], True),
@@ -46,6 +38,20 @@ EXEC = {
     "clear-bgp": (["vtysh", "-c", "clear bgp *"], True),
     "clear-counters": (["pfctl", "-z"], True),
     "reload": (["shutdown", "-r", "now", "router-cli reload"], True),
+}
+
+# Read-only FRR state the CLI renders in Cisco IOS format. name -> vtysh command
+FRR_QUERIES = {
+    "route": "show ip route json",
+    "ospf": "show ip ospf json",
+    "ospf-route": "show ip ospf route json",
+    "ospf-neighbor": "show ip ospf neighbor json",
+    "ospf-interface": "show ip ospf interface json",
+    "ospf-database": "show ip ospf database json",
+    "rip": "show ip rip",
+    "rip-status": "show ip rip status",
+    "bgp-summary": "show bgp ipv4 unicast summary json",
+    "bgp-table": "show bgp ipv4 unicast json",
 }
 
 
@@ -173,8 +179,35 @@ def cmd_exec(name: str) -> dict:
     argv, mutating = EXEC[name]
     if mutating:
         _syslog(f"{_user()} executed {name}")
-    res = Runner().run(argv, mutating=mutating, check=False, timeout=60)
+    res = Runner().run(argv, mutating=mutating, check=False, timeout=60, include_stderr=argv[0] != "vtysh")
     return {"ok": res.rc == 0, "output": res.output, "error": "" if res.rc == 0 else res.output}
+
+
+def cmd_frr(names: list) -> dict:
+    unknown = [n for n in names if n not in FRR_QUERIES]
+    if not names or unknown:
+        return {"ok": False, "error": f"FRR query {(unknown or [''])[0]!r} not permitted"}
+    runner = Runner()
+    outputs = {}
+    for name in names:
+        res = runner.run(["vtysh", "-c", FRR_QUERIES[name]], mutating=False, check=False, timeout=30,
+                         include_stderr=False)
+        if res.rc != 0:
+            return {"ok": False, "error": res.output.strip() or f"vtysh exited with status {res.rc}"}
+        outputs[name] = "" if res.skipped else res.output
+    return {"ok": True, "outputs": outputs}
+
+
+def cmd_ppp_route(args: list) -> dict:
+    """Called by ppp(8) from ppp.linkup/ppp.linkdown ('dialerN up|down') and after commits ('sync')."""
+    if args == ["sync"]:
+        event = None
+    elif len(args) == 2 and is_dialer_name(args[0]) and args[1] in ("up", "down"):
+        event = (args[0], args[1])
+    else:
+        return {"ok": False, "error": "usage: ppp-route {sync|dialerN up|down}"}
+    messages = failover.sync(Runner(), event)
+    return {"ok": True, "message": "\n".join(messages) or "PPPoE failover routes unchanged"}
 
 
 def cmd_ppp_restart(name: str) -> dict:
@@ -202,7 +235,8 @@ def main(argv=None) -> int:
         print(json.dumps({"ok": False, "error": "router-apply must run as root (via doas)"}))
         return 1
     if not args:
-        print("usage: router-apply {commit|save-startup|erase-startup|exec NAME|ppp-restart NAME|boot|init}", file=sys.stderr)
+        print("usage: router-apply {commit|save-startup|erase-startup|exec NAME|frr QUERY...|ppp-restart NAME|"
+              "ppp-route {sync|dialerN up|down}|boot|init}", file=sys.stderr)
         return 2
     cmd = args[0]
     try:
@@ -214,8 +248,12 @@ def main(argv=None) -> int:
             out = cmd_erase_startup()
         elif cmd == "exec" and len(args) == 2:
             out = cmd_exec(args[1])
+        elif cmd == "frr" and 2 <= len(args) <= 1 + len(FRR_QUERIES):
+            out = cmd_frr(args[1:])
         elif cmd == "ppp-restart" and len(args) == 2:
             out = cmd_ppp_restart(args[1])
+        elif cmd == "ppp-route":
+            out = cmd_ppp_route(args[1:])
         elif cmd == "confirm-timer" and len(args) == 3:
             out = cmd_confirm_timer(args[1], args[2])
         elif cmd == "boot":

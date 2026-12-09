@@ -146,6 +146,16 @@ class Iface(ParamType):
         return session.interface_names()
 
 
+class IfaceList(Iface):
+    """One or more interface names (rest of the line), e.g. 'set interface dialer1 dialer2 dialer3'."""
+    placeholder = "IFNAME ..."
+    help = "Interface names in order of preference"
+    greedy = True
+
+    def names(self, text, session) -> list:
+        return [Iface.convert(self, tok, session) for tok in text.split()]
+
+
 class Mac(ParamType):
     placeholder = "H.H.H|HH:HH:HH:HH:HH:HH"
 
@@ -239,7 +249,7 @@ class PppoeService(ParamType):
 TYPES = {
     "word": Word, "line": Line, "int": Int, "ipv4": IPv4, "mask": Mask, "wildcard": Wildcard,
     "ipv4pfx": IPv4Prefix, "ipv6": IPv6, "ipv6pfx": IPv6Prefix, "ip": IPAny, "host": Host,
-    "iface": Iface, "mac": Mac, "port": Port, "acl": AclName, "aclnum": AclNumber, "dhcppool": DhcpPoolName,
+    "iface": Iface, "ifaces": IfaceList, "mac": Mac, "port": Port, "acl": AclName, "aclnum": AclNumber, "dhcppool": DhcpPoolName,
     "natpool": NatPoolName, "area": Area, "pppuser": PppUser, "pppoesvc": PppoeService,
 }
 

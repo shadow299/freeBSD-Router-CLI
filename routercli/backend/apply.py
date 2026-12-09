@@ -13,6 +13,7 @@ import fcntl
 import ipaddress
 import json
 import os
+import re
 import shutil
 import time
 from contextlib import contextmanager
@@ -20,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from routercli.backend import paths
-from routercli.backend import render_dnsmasq, render_frr, render_misc, render_pf, render_ppp, render_rcconf
+from routercli.backend import failover, render_dnsmasq, render_frr, render_misc, render_pf, render_ppp, render_rcconf
 from routercli.backend.system import CommandError, Runner, read_file, write_atomic, write_temp
 from routercli.config.model import Interface, RouterConfig
 
@@ -113,6 +114,13 @@ def render_all(cfg: RouterConfig) -> dict:
         files[paths.RESOLV_CONF] = render_misc.render_resolv(cfg)
     if render_ppp.needed(cfg, read_file(paths.PPP_CONF)):
         files[paths.PPP_CONF] = render_ppp.render(cfg)
+    if failover.needed(cfg) or failover.owns(read_file(paths.PPP_LINKUP)):
+        files[paths.PPP_LINKUP] = failover.render_hook(cfg, "up")
+        files[paths.PPP_LINKDOWN] = failover.render_hook(cfg, "down")
+        files[paths.FAILOVER_PLAN] = failover.render_plan(cfg)
+    sysctl = read_file(paths.SYSCTL_CONF)
+    if failover.sysctl_needed(cfg, sysctl):
+        files[paths.SYSCTL_CONF] = failover.render_sysctl(cfg, sysctl)
     return files
 
 
@@ -137,6 +145,9 @@ def validate_files(runner: Runner, files: dict) -> None:
         mk = VALIDATORS.get(path)
         if not mk:
             continue
+        if path == paths.PF_CONF and runner.sandbox:
+            # The sandbox does not raise net.fibs; pfctl rejects rtable ids beyond it.
+            content = re.sub(r"\brtable \d+", "rtable 0", content)
         tmp = write_temp(content, os.path.basename(path))
         try:
             res = runner.run(mk(tmp), mutating=False, check=False, timeout=60)
@@ -307,6 +318,34 @@ def _ppp_steps(old: RouterConfig, new: RouterConfig) -> list:
     return steps
 
 
+def _failover_cleanup_steps(old: RouterConfig, new: RouterConfig) -> list:
+    """Remove routes of failover groups that no longer exist (before ppp re-adds its own)."""
+    new_keys = {(g["fib"], g["prefix"]) for g in failover.plan(new)["groups"]}
+    steps = []
+    for g in failover.plan(old)["groups"]:
+        if (g["fib"], g["prefix"]) not in new_keys:
+            dest = ["default"] if g["prefix"] == "0.0.0.0/0" else ["-net", g["prefix"]]
+            steps.append(Step(f"remove failover route {g['prefix']} (table {g['fib']})",
+                              ["route", "-n", "delete", "-fib", str(g["fib"]), *dest], tolerate=True))
+    return steps
+
+
+def ensure_fibs(runner: Runner, count: int) -> None:
+    """Policy routing tables must exist before pf accepts 'rtable N' (net.fibs can only grow at runtime)."""
+    res = runner.run(["sysctl", "-n", "net.fibs"], mutating=False, check=False)
+    try:
+        current = int(res.output.strip())
+    except ValueError:
+        current = 1
+    if current >= count:
+        return
+    try:
+        runner.run(["sysctl", f"net.fibs={count}"])
+    except CommandError as exc:
+        raise ApplyError(f"cannot create {count} routing tables (net.fibs): {exc}\n"
+                         f"Set net.fibs={count} in /boot/loader.conf and reboot, then commit again.")
+
+
 def _wait_exit(runner: Runner, pattern: str, timeout: float = 15.0) -> None:
     """ppp needs a moment to send PADT and release its tun device before a restart."""
     if runner.sandbox:
@@ -346,7 +385,11 @@ def live_steps(old: RouterConfig, new: RouterConfig, changed: set, managed_frr=N
         steps.append(Step("enable pf", ["pfctl", "-e"], tolerate=True))
         steps.append(Step("start pflog", ["service", "pflog", "start"], tolerate=True))
 
+    steps += _failover_cleanup_steps(old, new)
     steps += _ppp_steps(old, new)
+    new_plan = failover.plan(new)
+    if new_plan["groups"] and (paths.FAILOVER_PLAN in changed or failover.plan(old) != new_plan):
+        steps.append(Step("apply PPPoE failover routes", [paths.HELPER, "ppp-route", "sync"]))
 
     old_dm = old.dns_server or bool(old.dhcp_pools)
     new_dm = new.dns_server or bool(new.dhcp_pools)
@@ -423,6 +466,8 @@ def commit(new: RouterConfig, user: str, comment: str = "", runner: Optional[Run
         old = RouterConfig()
 
     managed_frr = managed_frr_daemons()
+    if failover.fib_count(new) > 1:
+        ensure_fibs(runner, failover.fib_count(new))
     files = render_all(new)
     validate_files(runner, files)
     changed = {p for p, c in files.items() if _norm(read_file(p)) != _norm(c)}

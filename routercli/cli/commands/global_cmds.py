@@ -174,7 +174,7 @@ def interface(s, a, neg):
 
 def _route_from_args(a, prefix):
     return StaticRoute(prefix=prefix, nexthop=a.get("nh"), interface=a.get("ifname"),
-                       blackhole=bool(a.get("Null0")))
+                       blackhole=bool(a.get("Null0")), distance=a.get("dist", 1))
 
 
 def _set_route(s, r, neg, any_target):
@@ -186,14 +186,17 @@ def _set_route(s, r, neg, any_target):
             s.error("% Route not found")
         return
     r.validate()
-    if r.is_default:
-        s.cfg.routes = [x for x in routes if not (x.is_default and x.version == r.version)]
-    elif any(x.key() == r.key() for x in routes):
+    if any(x.key() == r.key() for x in routes):
+        s.cfg.routes = [r if x.key() == r.key() else x for x in routes]
         return
+    if r.is_default:
+        # A dialer default may float behind another dialer default (failover); anything else replaces it.
+        s.cfg.routes = [x for x in routes if not (x.is_default and x.version == r.version
+                                                  and not (r.via_dialer and x.via_dialer))]
     s.cfg.routes.append(r)
 
 
-@R.command("ip route <net:ipv4> <mask:mask> ( <nh:ipv4> | <ifname:iface> | Null0 )", CF,
+@R.command("ip route <net:ipv4> <mask:mask> ( <nh:ipv4> | <ifname:iface> | Null0 ) [<dist:int(1-255)>]", CF,
            help="Establish static routes", no=True)
 def ip_route(s, a, neg):
     prefix = str(ipaddress.IPv4Network(f"{a['net']}/{a['mask']}", strict=False))

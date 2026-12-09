@@ -79,6 +79,8 @@ SHOW_HELP = {
     "bgp": "BGP information", "rip": "RIP information", "summary": "Summarized neighbor status",
     "logging": "Show the contents of logging buffers", "debug-state": "Internal session state",
     "privilege": "Show current privilege level",
+    "connected": "Connected networks", "static": "Static routes", "database": "Database summary",
+    "neighbor": "Neighbor list", "status": "Process parameters and statistics",
 }
 
 
@@ -296,7 +298,8 @@ def options(entries, tokens, session):
                 h = KW_HELP.get(el.word, "")
             items = [(el.word, h, True)]
         elif isinstance(el, Choice):
-            items = [(o, KW_HELP.get(o, ""), True) for o in el.options]
+            show = isinstance(var[0], Kw) and var[0].word == "show"
+            items = [(o, (SHOW_HELP.get(o) if show else None) or KW_HELP.get(o, ""), True) for o in el.options]
         else:
             items = [(el.ptype.placeholder, el.ptype.help or el.name.replace("_", " "), False)]
             items += [(c, "", True) for c in el.ptype.complete(session)]

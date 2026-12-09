@@ -718,6 +718,141 @@ end
 After unplugging the modem, many ISPs block a new login for a minute or two; the router keeps
 retrying on its own.
 
+### 8.7 Several ISPs: automatic failover and per-VLAN preference
+
+With two (or more) PPPoE connections, each network can prefer one ISP and fall back to the
+others when its connection goes down, and come back when it returns. This example has:
+
+* ISP1 on `re1` (`dialer1`) and ISP2 on `re2` (`dialer2`), both with NAT
+* VLAN 10 and 20: ISP1 first, ISP2 as backup
+* VLAN 30 and 40: ISP2 first, ISP1 as backup
+
+<!-- fresh -->
+
+```cli
+configure terminal
+ip name-server 1.1.1.1 9.9.9.9
+!
+! ---- the ISP connections ----
+interface re1
+ description WAN ISP1 (PPPoE)
+ pppoe enable group global
+ pppoe-client dial-pool-number 1
+ exit
+interface dialer1
+ description ISP1
+ ip address negotiated
+ ip nat outside
+ encapsulation ppp
+ dialer pool 1
+ ppp chap hostname jane@isp1.example
+ ppp chap password Isp1Password
+ exit
+interface re2
+ description WAN ISP2 (PPPoE)
+ pppoe enable group global
+ pppoe-client dial-pool-number 2
+ exit
+interface dialer2
+ description ISP2
+ ip address negotiated
+ ip nat outside
+ encapsulation ppp
+ dialer pool 2
+ ppp chap hostname jane@isp2.example
+ ppp chap password Isp2Password
+ exit
+!
+! ---- which VLAN prefers which ISP ----
+ip access-list extended VLAN10-20
+ permit ip 192.168.10.0 0.0.0.255 any
+ permit ip 192.168.20.0 0.0.0.255 any
+ exit
+ip access-list extended VLAN30-40
+ permit ip 192.168.30.0 0.0.0.255 any
+ permit ip 192.168.40.0 0.0.0.255 any
+ exit
+route-map ISP1-FIRST permit 10
+ match ip address VLAN10-20
+ set interface dialer1 dialer2
+ exit
+route-map ISP2-FIRST permit 10
+ match ip address VLAN30-40
+ set interface dialer2 dialer1
+ exit
+!
+! ---- LAN VLANs on re0 ----
+interface re0.10
+ ip address 192.168.10.1 255.255.255.0
+ ip nat inside
+ ip policy route-map ISP1-FIRST
+ exit
+interface re0.20
+ ip address 192.168.20.1 255.255.255.0
+ ip nat inside
+ ip policy route-map ISP1-FIRST
+ exit
+interface re0.30
+ ip address 192.168.30.1 255.255.255.0
+ ip nat inside
+ ip policy route-map ISP2-FIRST
+ exit
+interface re0.40
+ ip address 192.168.40.1 255.255.255.0
+ ip nat inside
+ ip policy route-map ISP2-FIRST
+ exit
+!
+! ---- NAT on both ISPs ----
+access-list 1 permit 192.168.0.0 0.0.255.255
+ip nat inside source list 1 interface dialer1 overload
+ip nat inside source list 1 interface dialer2 overload
+!
+! ---- the router's own traffic (DNS, NTP, ...): ISP1, then ISP2 ----
+ip route 0.0.0.0 0.0.0.0 dialer1
+ip route 0.0.0.0 0.0.0.0 dialer2 250
+!
+commit comment dual ISP failover
+end
+write memory
+```
+
+| Line | Meaning |
+|---|---|
+| `set interface dialer1 dialer2` | Send matching traffic out of the first listed dialer that is **up**. List as many dialers as you have, in order of preference |
+| `ip policy route-map ISP1-FIRST` | Apply the route-map to traffic arriving from this VLAN |
+| `ip route 0.0.0.0 0.0.0.0 dialer2 250` | A *floating* default route: distance 250 is only used while `dialer1` (distance 1) is down |
+| `ip nat ... interface dialer2 overload` | NAT on every ISP, so traffic can leave through any of them |
+
+A third ISP is just another dialer added to the lists, e.g. `set interface dialer1 dialer2 dialer3`
+and `ip route 0.0.0.0 0.0.0.0 dialer3 251`.
+
+How it behaves:
+
+* The switch happens when a PPPoE session goes down (ISP outage, cable, login refused) or comes
+  back. `ppp` checks the link every 10 seconds, so failover takes about 30-60 seconds.
+* If the PPPoE session stays up but the ISP stops forwarding traffic behind it, the router
+  does not notice (there is no `ip sla` probing).
+* Connections that were open through the failed ISP have to reconnect (their NAT address
+  changes). When the preferred ISP returns, traffic moves back to it.
+* Traffic between your VLANs and to the router itself is never sent to an ISP, even if the
+  access list would match it.
+* Use your own DNS servers (`ip name-server`) rather than `ppp ipcp dns request`, so DNS keeps
+  working whichever ISP is up.
+
+```text
+router# show ip policy
+Interface      Route map
+re0.10         ISP1-FIRST
+re0.20         ISP1-FIRST
+re0.30         ISP2-FIRST
+re0.40         ISP2-FIRST
+
+router# show pppoe session
+router# show logging | include FAILOVER
+%ROUTE-5-FAILOVER: 0.0.0.0/0 (policy table 1) now via dialer2, was dialer1
+```
+
 ---
 
 ## 9. DHCP server
@@ -1468,9 +1603,9 @@ end
 ```
 
 ```text
-router# show ip rip
-router# show ip rip status
-router# show ip route
+router# show ip rip database
+router# show ip protocols
+router# show ip route rip
 ```
 
 Remove: `no router rip`, then `commit` to apply the change. A commit also reconciles
@@ -1641,7 +1776,7 @@ The CLI asks for confirmation for `rollback`, `copy ...`, `write erase` and `rel
 | Which devices got DHCP addresses? | `show ip dhcp binding` |
 | Is NAT working? | `show ip nat translations`, `show ip nat statistics` |
 | What does the firewall do? | `show access-lists`, `show pf rules`, `show pf states`, `show pf info` |
-| Routing protocols | `show ip protocols`, `show ip ospf neighbor`, `show ip bgp summary`, `show ip rip` |
+| Routing protocols | `show ip protocols`, `show ip ospf neighbor`, `show ip bgp summary`, `show ip rip database`, `show ip route ospf` |
 | Time sync | `show clock`, `show ntp associations` |
 | System messages | `show logging` |
 | Who is logged in | `show users` |

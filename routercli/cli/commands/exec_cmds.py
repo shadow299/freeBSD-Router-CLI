@@ -12,6 +12,7 @@ from routercli import __version__
 from routercli.backend import paths, render_ppp
 from routercli.backend.render_dnsmasq import pool_ranges
 from routercli.cli import modes as M
+from routercli.cli import routing_show as RS
 from routercli.cli.commands import registry as R
 from routercli.config import showrun
 
@@ -198,12 +199,44 @@ def show_pppoe_log(s, a, neg):
     s.helper("ppp-log")
 
 
-@R.command("show ip route", EX, help="IP routing table")
+def _json(text):
+    try:
+        return json.loads(text) if text and text.strip() else {}
+    except ValueError:
+        return {}
+
+
+def _frr_state(s, *queries):
+    res = s.store.frr(*queries)
+    if not res.get("ok"):
+        err = (res.get("error") or "").strip()
+        s.error("% Routing process is not running" if "failed to connect" in err or not err else f"% {err}")
+    return res.get("outputs", {})
+
+
+def _ospf_decimal_areas(ospf):
+    return all(str(n["area"]).isdigit() for n in ospf.networks)
+
+
+def _kernel_routes(s):
+    try:
+        return RS.routes_from_netstat(json.loads(s.run_local(["netstat", "--libxo", "json", "-rn", "-f", "inet"])))
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+@R.command("show ip route [{proto:connected|static|rip|ospf|bgp}]", EX, help="IP routing table")
 def show_ip_route(s, a, neg):
-    if s.running.ospf or s.running.rip or s.running.bgp:
-        s.helper("frr-route")
-    else:
-        s.print(s.run_local(["netstat", "-rn", "-f", "inet"]))
+    c = s.running
+    routes = None
+    if c.ospf or c.rip or c.bgp:
+        res = s.store.frr("route", *(["ospf-route"] if c.ospf else []))
+        out = res.get("outputs", {}) if res.get("ok") else {}
+        if out.get("route", "").strip():
+            routes = RS.routes_from_frr(_json(out["route"]), _json(out.get("ospf-route")))
+    if routes is None:
+        routes = _kernel_routes(s)
+    s.print(*RS.render_route_table(routes, RS.ROUTE_FILTERS.get(a.get("proto"))))
 
 
 @R.command("show ipv6 route", EX, help="IPv6 routing table")
@@ -243,18 +276,22 @@ def show_vlans(s, a, neg):
 @R.command("show ip protocols", EX, help="IP routing protocol process parameters and statistics")
 def show_ip_protocols(s, a, neg):
     c = s.running
-    if not (c.ospf or c.rip or c.bgp):
-        s.print("No dynamic routing protocols configured (static routing only).")
+    queries = (["ospf", "ospf-interface"] if c.ospf else []) + (["rip-status"] if c.rip else []) + \
+        (["bgp-summary"] if c.bgp else [])
+    out = {}
+    if queries:
+        res = s.store.frr(*queries)
+        out = res.get("outputs", {}) if res.get("ok") else {}
+    blocks = []
     if c.ospf:
-        s.print(f'Routing Protocol is "ospf {c.ospf.process_id}"', f"  Router ID {c.ospf.router_id or 'auto'}",
-                "  Routing for Networks:", *(f"    {n['prefix']} area {n['area']}" for n in c.ospf.networks),
-                f"  Redistributing: {', '.join(c.ospf.redistribute) or 'none'}")
+        blocks.append(RS.render_ospf_protocols(c.ospf, _json(out.get("ospf")), _json(out.get("ospf-interface")),
+                                               _ospf_decimal_areas(c.ospf)))
     if c.rip:
-        s.print(f'Routing Protocol is "rip" version {c.rip.version}', "  Routing for Networks:",
-                *(f"    {n}" for n in c.rip.networks))
+        blocks.append(RS.render_rip_protocols(RS.parse_rip_status(out.get("rip-status", "")), c.rip))
     if c.bgp:
-        s.print(f'Routing Protocol is "bgp {c.bgp.asn}"', "  Neighbors:",
-                *(f"    {ip} remote-as {nb['remote_as']}" for ip, nb in c.bgp.neighbors.items()))
+        blocks.append(RS.render_bgp_protocols(c.bgp, _json(out.get("bgp-summary"))))
+    for n, block in enumerate(blocks):
+        s.print(*([""] if n else []), *block)
 
 
 # ---------------------------------------------------------------------------
@@ -388,17 +425,44 @@ def show_dhcp_pool(s, a, neg):
 
 @R.command("show ip ospf {what:neighbor|interface|database}", EX, help="OSPF information")
 def show_ospf(s, a, neg):
-    s.helper(f"ospf-{a['what']}")
+    ospf = s.running.ospf
+    if not ospf:
+        return
+    decimal = _ospf_decimal_areas(ospf)
+    if a["what"] == "neighbor":
+        s.print(*RS.render_ospf_neighbors(_json(_frr_state(s, "ospf-neighbor").get("ospf-neighbor"))))
+    elif a["what"] == "interface":
+        out = _frr_state(s, "ospf-interface", "ospf-neighbor")
+        s.print(*RS.render_ospf_interfaces(_json(out.get("ospf-interface")), _json(out.get("ospf-neighbor")),
+                                           ospf.process_id, decimal))
+    else:
+        s.print(*RS.render_ospf_database(_json(_frr_state(s, "ospf-database").get("ospf-database")),
+                                         ospf.process_id, decimal))
 
 
 @R.command("show ip bgp [summary]", EX, help="BGP information")
 def show_bgp(s, a, neg):
-    s.helper("bgp-summary" if a.get("summary") else "bgp-table")
+    bgp = s.running.bgp
+    if not bgp:
+        s.error("% BGP not active")
+    if a.get("summary"):
+        s.print(*RS.render_bgp_summary(_json(_frr_state(s, "bgp-summary").get("bgp-summary")), bgp))
+    else:
+        s.print(*RS.render_bgp_table(_json(_frr_state(s, "bgp-table").get("bgp-table")), bgp))
 
 
-@R.command("show ip rip [status]", EX, help="RIP information")
+@R.command("show ip rip [{what:database|status}]", EX, help="RIP information")
 def show_rip(s, a, neg):
-    s.helper("rip-status" if a.get("status") else "rip-routes")
+    rip = s.running.rip
+    if not rip:
+        return
+    if a.get("what") == "status":
+        status = _frr_state(s, "rip-status").get("rip-status", "")
+        s.print(*RS.render_rip_protocols(RS.parse_rip_status(status), rip))
+        return
+    out = _frr_state(s, "rip", "rip-status", "route")
+    s.print(*RS.render_rip_database(out.get("rip", ""), RS.parse_rip_status(out.get("rip-status", "")),
+                                    _json(out.get("route"))))
 
 
 @R.command("show logging", PR, help="Show the contents of the system log")

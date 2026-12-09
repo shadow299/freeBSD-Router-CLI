@@ -137,6 +137,7 @@ class Interface:
     acl_in: Optional[str] = None
     acl_out: Optional[str] = None
     offload: bool = True                          # False: disable NIC checksum/TSO/LRO offload
+    policy: Optional[str] = None                  # ip policy route-map NAME
     # PPPoE client, logical side (interface dialerN -> ppp(8) profile "dialerN")
     negotiated: bool = False                      # ip address negotiated
     dialer_pool: Optional[int] = None             # dialer pool N
@@ -221,6 +222,9 @@ class Interface:
         for acl in (self.acl_in, self.acl_out):
             if acl is not None:
                 check_name(acl, "access-list name")
+        if self.policy is not None:
+            check_name(self.policy, "route-map name")
+            _check(not self.is_dialer, f"{self.name}: apply 'ip policy route-map' on the inside (LAN) interface")
 
     @classmethod
     def from_dict(cls, d: dict) -> "Interface":
@@ -229,6 +233,7 @@ class Interface:
             dhcp_client=bool(d.get("dhcp_client", False)), ipv4=list(d.get("ipv4", [])),
             ipv6=list(d.get("ipv6", [])), mtu=d.get("mtu"), nat=d.get("nat"),
             acl_in=d.get("acl_in"), acl_out=d.get("acl_out"), offload=bool(d.get("offload", True)),
+            policy=d.get("policy"),
             negotiated=bool(d.get("negotiated", False)), dialer_pool=d.get("dialer_pool"),
             ppp_username=d.get("ppp_username", ""), ppp_password=d.get("ppp_password", ""),
             ppp_dns=bool(d.get("ppp_dns", False)), pppoe_pool=d.get("pppoe_pool"),
@@ -245,6 +250,7 @@ class StaticRoute:
     nexthop: Optional[str] = None
     interface: Optional[str] = None
     blackhole: bool = False             # ip route ... Null0
+    distance: int = 1                   # administrative distance (floating routes via dialers)
 
     @property
     def version(self) -> int:
@@ -272,6 +278,11 @@ class StaticRoute:
                    f"route {self.prefix}: next-hop address family mismatch")
         if self.interface:
             check_iface(self.interface)
+        _check(isinstance(self.distance, int) and 1 <= self.distance <= 255,
+               f"route {self.prefix}: distance must be 1-255")
+        _check(self.distance == 1 or self.via_dialer,
+               f"route {self.prefix}: a distance is only supported for routes via dialer interfaces "
+               "(PPPoE failover)")
         if self.via_dialer:
             _check(self.version == 4, f"route {self.prefix}: IPv6 routes over dialer interfaces are not supported")
         elif self.is_default:
@@ -281,7 +292,7 @@ class StaticRoute:
     @classmethod
     def from_dict(cls, d: dict) -> "StaticRoute":
         return cls(prefix=d["prefix"], nexthop=d.get("nexthop"), interface=d.get("interface"),
-                   blackhole=bool(d.get("blackhole", False)))
+                   blackhole=bool(d.get("blackhole", False)), distance=int(d.get("distance", 1)))
 
 
 @dataclass
@@ -468,7 +479,8 @@ class NatRule:
 
     def key(self) -> tuple:
         if self.kind == "dynamic":
-            return ("dynamic", self.acl)
+            # One ACL may be translated on several outside interfaces (e.g. dialer1 and dialer2).
+            return ("dynamic", self.acl, self.interface or self.pool)
         if self.kind == "static":
             return ("static", self.local)
         return ("static_port", self.protocol, self.global_ip or self.interface, self.global_port)
@@ -500,6 +512,63 @@ class NatRule:
     @classmethod
     def from_dict(cls, d: dict) -> "NatRule":
         return cls(**{k: d[k] for k in d if k in cls.__dataclass_fields__})
+
+
+# ---------------------------------------------------------------------------
+# Policy-based routing (route-map + ip policy route-map)
+# ---------------------------------------------------------------------------
+
+MAX_POLICY_TABLES = 64
+
+
+@dataclass
+class RouteMapEntry:
+    seq: int
+    action: str = "permit"              # permit | deny
+    match_acl: Optional[str] = None     # match ip address ACL (None = match all IPv4)
+    set_interfaces: list = field(default_factory=list)   # set interface dialer1 dialer2 (first one up wins)
+
+    def validate(self, name: str) -> None:
+        _check(isinstance(self.seq, int) and 0 <= self.seq <= 65535, f"route-map {name}: sequence must be 0-65535")
+        _check(self.action in ("permit", "deny"), f"route-map {name}: bad action")
+        if self.match_acl is not None:
+            check_name(self.match_acl, "access-list name")
+        for i in self.set_interfaces:
+            check_iface(i)
+        _check(len(set(self.set_interfaces)) == len(self.set_interfaces),
+               f"route-map {name} {self.seq}: interface listed twice in 'set interface'")
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RouteMapEntry":
+        return cls(seq=d["seq"], action=d.get("action", "permit"), match_acl=d.get("match_acl"),
+                   set_interfaces=list(d.get("set_interfaces", [])))
+
+
+@dataclass
+class RouteMap:
+    name: str
+    entries: list = field(default_factory=list)
+
+    def entry(self, seq: int, action: str) -> RouteMapEntry:
+        for e in self.entries:
+            if e.seq == seq:
+                e.action = action
+                return e
+        e = RouteMapEntry(seq=seq, action=action)
+        self.entries.append(e)
+        self.entries.sort(key=lambda x: x.seq)
+        return e
+
+    def validate(self) -> None:
+        check_name(self.name, "route-map name")
+        _check(len({e.seq for e in self.entries}) == len(self.entries), f"route-map {self.name}: duplicate sequence")
+        for e in self.entries:
+            e.validate(self.name)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RouteMap":
+        return cls(name=d["name"], entries=sorted((RouteMapEntry.from_dict(e) for e in d.get("entries", [])),
+                                                  key=lambda e: e.seq))
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +632,7 @@ class RouterConfig:
     nat_rules: list = field(default_factory=list)         # [NatRule]
     dhcp_pools: dict = field(default_factory=dict)        # name -> DhcpPool
     dhcp_excluded: list = field(default_factory=list)     # [[start, end]]
+    route_maps: dict = field(default_factory=dict)        # name -> RouteMap
     ospf: Optional[Ospf] = None
     rip: Optional[Rip] = None
     bgp: Optional[Bgp] = None
@@ -596,6 +666,30 @@ class RouterConfig:
         """Dialers that get a running ppp(8) process."""
         return [d for d in self.dialers() if not d.shutdown]
 
+    def floating_route_groups(self) -> dict:
+        """prefix -> dialer names by preference, for prefixes routed via more than one dialer."""
+        groups = {}
+        for r in self.routes:
+            if r.via_dialer:
+                groups.setdefault(r.prefix, []).append(r)
+        return {p: [r.interface for r in sorted(rs, key=lambda r: r.distance)]
+                for p, rs in groups.items() if len(rs) > 1}
+
+    def policy_entries(self) -> list:
+        """(interface, RouteMapEntry) of every route-map entry applied with 'ip policy route-map'."""
+        out = []
+        for itf in self.sorted_interfaces():
+            rmap = self.route_maps.get(itf.policy) if itf.policy else None
+            if rmap:
+                out += [(itf, e) for e in rmap.entries]
+        return out
+
+    def policy_tables(self) -> dict:
+        """Dialer preference order -> routing table (FIB) number, starting at 1."""
+        orders = sorted({tuple(e.set_interfaces) for _, e in self.policy_entries()
+                         if e.action == "permit" and e.set_interfaces})
+        return {order: n for n, order in enumerate(orders, 1)}
+
     # -- (de)serialisation -------------------------------------------------
     def to_dict(self) -> dict:
         return asdict(self)
@@ -625,6 +719,7 @@ class RouterConfig:
                 nat_rules=[NatRule.from_dict(r) for r in d.get("nat_rules", [])],
                 dhcp_pools={k: DhcpPool.from_dict(v) for k, v in d.get("dhcp_pools", {}).items()},
                 dhcp_excluded=[list(x) for x in d.get("dhcp_excluded", [])],
+                route_maps={k: RouteMap.from_dict(v) for k, v in d.get("route_maps", {}).items()},
                 ospf=Ospf.from_dict(d["ospf"]) if d.get("ospf") else None,
                 rip=Rip.from_dict(d["rip"]) if d.get("rip") else None,
                 bgp=Bgp.from_dict(d["bgp"]) if d.get("bgp") else None,
@@ -671,14 +766,38 @@ class RouterConfig:
                 nets.append((itf.name, net))
 
         seen = set()
+        by_prefix = {}
         for r in self.routes:
             r.validate()
             _check(r.key() not in seen, f"duplicate route {r.prefix}")
             seen.add(r.key())
-        _check(sum(1 for r in self.routes if r.is_default and r.version == 4) <= 1,
-               "FreeBSD supports a single IPv4 default route (defaultrouter)")
-        _check(sum(1 for r in self.routes if r.is_default and r.version == 6) <= 1,
-               "FreeBSD supports a single IPv6 default route")
+            by_prefix.setdefault(r.prefix, []).append(r)
+        for prefix, rs in by_prefix.items():
+            if len(rs) < 2:
+                continue
+            _check(all(r.via_dialer for r in rs),
+                   f"route {prefix}: several routes to one prefix are only supported via dialer interfaces "
+                   "(PPPoE failover, e.g. 'ip route 0.0.0.0 0.0.0.0 dialer2 250')")
+            _check(len({r.distance for r in rs}) == len(rs),
+                   f"route {prefix}: the routes via {', '.join(r.interface for r in rs)} need different "
+                   "distances (equal-cost load sharing is not supported)")
+
+        for name, rmap in self.route_maps.items():
+            _check(name == rmap.name, "route-map key mismatch")
+            rmap.validate()
+            for e in rmap.entries:
+                if e.match_acl:
+                    _check(e.match_acl in self.acls, f"route-map {name}: access-list {e.match_acl} is not defined")
+                for i in e.set_interfaces:
+                    _check(i in self.interfaces and self.interfaces[i].is_dialer,
+                           f"route-map {name}: 'set interface {i}' - only configured dialer interfaces are "
+                           "supported (the first one that is up is used)")
+        for itf in self.interfaces.values():
+            if itf.policy:
+                _check(itf.policy in self.route_maps,
+                       f"{itf.name}: route-map {itf.policy} is not defined")
+        _check(len(self.policy_tables()) <= MAX_POLICY_TABLES,
+               f"at most {MAX_POLICY_TABLES} different 'set interface' orders are supported")
 
         for name, acl in self.acls.items():
             _check(name == acl.name, "ACL key mismatch")

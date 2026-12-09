@@ -23,7 +23,7 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `show interfaces [<ifname:iface>]` |  | Interface status and configuration |
 | `show ip interface brief` |  | Brief summary of IP status and configuration |
 | `show pppoe session` |  | PPPoE client sessions (interface dialerN) |
-| `show ip route` |  | IP routing table |
+| `show ip route [{proto:connected&#124;static&#124;rip&#124;ospf&#124;bgp}]` |  | IP routing table |
 | `show ipv6 route` |  | IPv6 routing table |
 | `show ( arp &#124; ip arp )` |  | ARP table |
 | `show ntp associations` |  | NTP associations |
@@ -34,7 +34,9 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `show ip dhcp pool [<pname:dhcppool>]` |  | DHCP pools information |
 | `show ip ospf {what:neighbor&#124;interface&#124;database}` |  | OSPF information |
 | `show ip bgp [summary]` |  | BGP information |
-| `show ip rip [status]` |  | RIP information |
+| `show ip rip [{what:database&#124;status}]` |  | RIP information |
+| `show route-map [<name:word>]` |  | route-map information |
+| `show ip policy` |  | Policy routing |
 
 ## Privileged EXEC  (`router#`)
 
@@ -55,7 +57,7 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `show ip interface brief` |  | Brief summary of IP status and configuration |
 | `show pppoe session` |  | PPPoE client sessions (interface dialerN) |
 | `show pppoe log` |  | Last 100 lines of the PPP log (/var/log/ppp.log) |
-| `show ip route` |  | IP routing table |
+| `show ip route [{proto:connected&#124;static&#124;rip&#124;ospf&#124;bgp}]` |  | IP routing table |
 | `show ipv6 route` |  | IPv6 routing table |
 | `show ( arp &#124; ip arp )` |  | ARP table |
 | `show ntp associations` |  | NTP associations |
@@ -78,7 +80,7 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `show ip dhcp pool [<pname:dhcppool>]` |  | DHCP pools information |
 | `show ip ospf {what:neighbor&#124;interface&#124;database}` |  | OSPF information |
 | `show ip bgp [summary]` |  | BGP information |
-| `show ip rip [status]` |  | RIP information |
+| `show ip rip [{what:database&#124;status}]` |  | RIP information |
 | `show logging` |  | Show the contents of the system log |
 | `commit [confirmed [<minutes:int(1-60)>]] [comment <text:line>]` |  | Validate and apply the candidate configuration |
 | `commit force` |  | Re-render and re-apply the full running configuration |
@@ -95,6 +97,8 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `clear counters` |  | Clear pf rule counters |
 | `reload` |  | Halt and perform a cold restart |
 | `show debug-state` |  | (internal) dump session state |
+| `show route-map [<name:word>]` |  | route-map information |
+| `show ip policy` |  | Policy routing |
 
 ## Global configuration  (`router(config)#`)
 
@@ -120,7 +124,7 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `no ip host <name:word>` | yes |  |
 | `ntp server <server:host>` | yes | Configure NTP server |
 | `interface <ifname:iface>` | yes | Select an interface to configure |
-| `ip route <net:ipv4> <mask:mask> ( <nh:ipv4> &#124; <ifname:iface> &#124; Null0 )` | yes | Establish static routes |
+| `ip route <net:ipv4> <mask:mask> ( <nh:ipv4> &#124; <ifname:iface> &#124; Null0 ) [<dist:int(1-255)>]` | yes | Establish static routes |
 | `no ip route <net:ipv4> <mask:mask>` | yes |  |
 | `ipv6 route <pfx:ipv6pfx> ( <nh:ipv6> &#124; <ifname:iface> &#124; Null0 )` | yes | Establish static IPv6 routes |
 | `no ipv6 route <pfx:ipv6pfx>` | yes |  |
@@ -139,6 +143,7 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `ip nat inside source static {proto:tcp&#124;udp} <local:ipv4> <lport:port> ( <glob:ipv4> &#124; interface <ifname:iface> ) <gport:port>` | yes | Static port translation / port forward (pf rdr) |
 | `ip nat pool <name:natpool> <start:ipv4> <end:ipv4> ( netmask <mask:mask> &#124; prefix-length <plen:int(1-32)> )` | yes | Define pool of addresses |
 | `no ip nat pool <name:natpool>` | yes |  |
+| `route-map <name:word> [{action:permit&#124;deny}] [<seq:int(0-65535)>]` | yes | Create route-map or enter route-map command mode |
 
 ## Interface configuration  (`router(config-if)#`, `router(config-subif)#`)
 
@@ -179,6 +184,8 @@ configuration modes with `do`. Keywords may be abbreviated (`sh ip int br`).
 | `ppp pap sent-username <user:pppuser> password ( [0] <pw:line> &#124; 7 <enc:word> )` | yes | PPP user name and password (PAP); same account as 'ppp chap' |
 | `no ppp pap sent-username` | yes |  |
 | `ppp ipcp dns request` | yes | Use the DNS servers the ISP offers |
+| `ip policy route-map <name:word>` | yes | Policy route incoming packets with a route-map |
+| `no ip policy route-map` | yes |  |
 
 ## OSPF  (`router(config-router)#`)
 

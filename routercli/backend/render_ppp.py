@@ -16,6 +16,8 @@ mtu N (default 1492)                          set mtu max N / set mru max N
 ppp ipcp dns request                          enable dns  (ppp updates /etc/resolv.conf,
                                               dnsmasq follows it)
 ip route P M dialer1                          add! P HISADDR  (re-added at every reconnect)
+ip route P M dialer1 / dialer2 250            floating route: set by router-apply ppp-route from
+                                              ppp.linkup / ppp.linkdown (see failover.py)
 description TEXT                              iface description
 
 TCP MSS clamping is ppp's default ('tcp mssfixup'), LCP echo detects dead links.
@@ -79,8 +81,9 @@ def profile_lines(cfg: RouterConfig, d: Interface) -> list:
         L.append(f" iface description {quote(d.description)}")
     if d.ppp_dns and not cfg.name_servers:
         L.append(" enable dns")
+    floating = cfg.floating_route_groups()
     for r in cfg.routes:
-        if r.interface == d.name:
+        if r.interface == d.name and r.prefix not in floating:
             L.append(f" add! {'default' if r.is_default else r.prefix} HISADDR")
     return L
 

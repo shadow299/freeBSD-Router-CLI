@@ -18,7 +18,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOC = os.path.join(ROOT, "docs", "EXAMPLES.md")
-IFACES = "re0 re1"
+IFACES = "re0 re1 re2"
 
 
 def parse_examples(path=DOC):

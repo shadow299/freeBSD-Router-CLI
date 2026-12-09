@@ -10,15 +10,16 @@ BGP = "config-router-bgp"
 DHCP = "dhcp-config"          # router(dhcp-config)#
 ACL_STD = "config-std-nacl"
 ACL_EXT = "config-ext-nacl"
+RMAP = "config-route-map"
 
 EXEC_MODES = (EXEC, PRIV)
-SUB_MODES = (IF, OSPF, RIP, BGP, DHCP, ACL_STD, ACL_EXT)
+SUB_MODES = (IF, OSPF, RIP, BGP, DHCP, ACL_STD, ACL_EXT, RMAP)
 CONFIG_MODES = (CONFIG,) + SUB_MODES
 
 PROMPT_SUFFIX = {
     EXEC: ">", PRIV: "#", CONFIG: "(config)#", IF: "(config-if)#", OSPF: "(config-router)#",
     RIP: "(config-router)#", BGP: "(config-router)#", DHCP: "(dhcp-config)#",
-    ACL_STD: "(config-std-nacl)#", ACL_EXT: "(config-ext-nacl)#",
+    ACL_STD: "(config-std-nacl)#", ACL_EXT: "(config-ext-nacl)#", RMAP: "(config-route-map)#",
 }
 
 

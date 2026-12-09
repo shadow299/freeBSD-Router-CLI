@@ -10,8 +10,11 @@ Translation of Cisco semantics:
   * 'ip nat inside source static tcp A p B q'    -> 'rdr pass'
   * 'ip access-group ACL in|out'                  -> 'quick' pass/block rules in
     ACL order followed by the implicit 'deny ip any any'.
+  * 'ip policy route-map' / 'set interface dialerX ...' -> 'match in on IF ... rtable N'
+    placed before the access-group rules (match rules never stop evaluation).
 """
 
+import ipaddress
 import time
 
 from routercli.config.model import Acl, AclEntry, RouterConfig
@@ -49,6 +52,46 @@ def _acl_rules(acl: Acl, ifname: str, direction: str) -> list:
     return out
 
 
+def _local_networks(cfg: RouterConfig) -> list:
+    """Destinations routed normally even under 'ip policy': connected networks and static routes."""
+    nets = []
+    for itf in cfg.sorted_interfaces():
+        if not itf.is_dialer:
+            nets += [str(ipaddress.IPv4Interface(a).network) for a in itf.ipv4]
+    nets += [r.prefix for r in cfg.routes if r.version == 4 and not r.is_default and not r.via_dialer]
+    return list(dict.fromkeys(nets))
+
+
+def _policy_rules(cfg: RouterConfig) -> list:
+    """pf 'match ... rtable N' rules for 'ip policy route-map'.
+
+    match rules do not stop evaluation and the last matching rule's rtable wins, so route-map
+    entries (and ACL lines) are emitted lowest priority first, and local destinations last.
+    """
+    tables = cfg.policy_tables()
+    entries = cfg.policy_entries()
+    if not entries:
+        return []
+    L = ["", "# ---- Policy routing (ip policy route-map; rtable N = routing table of a 'set interface' order) ----"]
+    local = bool(_local_networks(cfg))
+    for itf in cfg.sorted_interfaces():
+        mine = [e for i, e in entries if i.name == itf.name]
+        if not mine:
+            continue
+        L.append(f"# interface {itf.name}: ip policy route-map {itf.policy}")
+        for e in reversed(mine):
+            table = tables.get(tuple(e.set_interfaces), 0) if e.action == "permit" else 0
+            acl = cfg.acls.get(e.match_acl) if e.match_acl else None
+            if acl is None:
+                L.append(f"match in on {itf.name} inet all rtable {table}")
+                continue
+            for ae in reversed([x for x in acl.entries if x.action != "remark"]):
+                L.append(f"match in on {itf.name} {_match(ae)} rtable {table if ae.action == 'permit' else 0}")
+        if local:
+            L.append(f"match in on {itf.name} inet from any to <rcli_local> rtable 0")
+    return L
+
+
 def render(cfg: RouterConfig) -> str:
     outside = cfg.outside_interfaces()
     inside = cfg.inside_interfaces()
@@ -58,6 +101,8 @@ def render(cfg: RouterConfig) -> str:
         L.append(f'outside = "{{ {" ".join(outside)} }}"')
     if inside:
         L.append(f'inside = "{{ {" ".join(inside)} }}"')
+    if cfg.policy_entries() and _local_networks(cfg):
+        L.append(f"table <rcli_local> const {{ {' '.join(_local_networks(cfg))} }}")
     L += ["", "set skip on lo0", "set block-policy drop", "set loginterface none", "",
           "scrub in all fragment reassemble", "", "# ---- Translation (NAT) ----"]
 
@@ -108,6 +153,7 @@ def render(cfg: RouterConfig) -> str:
             if rule.kind == "static":
                 L.append(f"pass in on $outside inet from any to {rule.local}   # static NAT")
     L.append("pass quick inet6 proto icmp6 all  # IPv6 neighbour discovery / PMTU")
+    L += _policy_rules(cfg)
 
     for itf in cfg.sorted_interfaces():
         for direction, acl_name in (("in", itf.acl_in), ("out", itf.acl_out)):

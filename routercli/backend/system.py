@@ -7,6 +7,7 @@
 """
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,14 @@ from dataclasses import dataclass
 from routercli.backend import paths
 
 SAFE_ENV = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin", "LC_ALL": "C"}
+
+# FRR daemons and vtysh write internal log lines such as
+# "2026/11/28 15:01:17 [H0DHT-S9KF2][EC 100663299] setsockopt_so_recvbuf: ..." to the terminal.
+_FRR_LOG_LINE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? \[[A-Z0-9]{5}-[A-Z0-9]{5}\]")
+
+
+def strip_frr_logs(text: str) -> str:
+    return "".join(line for line in text.splitlines(keepends=True) if not _FRR_LOG_LINE.match(line))
 
 
 class CommandError(RuntimeError):
@@ -42,7 +51,7 @@ class Runner:
         with open(paths.COMMAND_LOG, "a") as fh:
             fh.write(f"{time.strftime('%H:%M:%S')} {' '.join(argv)}\n")
 
-    def run(self, argv, *, mutating=True, check=True, timeout=120, input_=None) -> Result:
+    def run(self, argv, *, mutating=True, check=True, timeout=120, input_=None, include_stderr=True) -> Result:
         self.log.append(" ".join(argv))
         if self.sandbox and mutating:
             self._log_sandbox(argv)
@@ -76,14 +85,17 @@ class Runner:
                 for output in outputs:
                     if output:
                         parts.append(output.decode(errors="replace") if isinstance(output, bytes) else output)
-                detail = "\n".join(parts).strip()
+                detail = strip_frr_logs("\n".join(parts)).strip()
                 raise CommandError(argv, -1, f"timed out after {timeout}s" + (f"\n{detail}" if detail else ""))
             if file_capture:
                 stdout.seek(0)
                 stderr.seek(0)
-                out = stdout.read() + stderr.read()
+                out, err = stdout.read(), stderr.read()
             else:
-                out = (cp.stdout or "") + (cp.stderr or "")
+                out, err = cp.stdout or "", cp.stderr or ""
+        if include_stderr or cp.returncode != 0:
+            out += err
+        out = strip_frr_logs(out)
         if check and cp.returncode != 0:
             raise CommandError(argv, cp.returncode, out)
         return Result(cp.returncode, out)

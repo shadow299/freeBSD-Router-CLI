@@ -88,6 +88,8 @@ def interface_text(itf) -> list:
         L.append(f" ip access-group {itf.acl_in} in")
     if itf.acl_out:
         L.append(f" ip access-group {itf.acl_out} out")
+    if itf.policy:
+        L.append(f" ip policy route-map {itf.policy}")
     if itf.pppoe_pool is not None:
         L.append(" pppoe enable group global")
         L.append(f" pppoe-client dial-pool-number {itf.pppoe_pool}"
@@ -211,7 +213,7 @@ def render(cfg: RouterConfig, header: str = "") -> str:
             g = f"interface {r.interface}" if r.interface else r.global_ip
             L.append(f"ip nat inside source static {r.protocol} {r.local} {r.local_port} {g} {r.global_port}")
     for r in cfg.routes:
-        tgt = r.nexthop or r.interface or "Null0"
+        tgt = (r.nexthop or r.interface or "Null0") + (f" {r.distance}" if r.distance != 1 else "")
         if r.version == 4:
             L.append(f"ip route {net_text(r.prefix)} {tgt}")
         else:
@@ -226,5 +228,13 @@ def render(cfg: RouterConfig, header: str = "") -> str:
             for e in acl.entries:
                 L.append(f" {e.seq} {acl_entry_text(e, acl.kind)}")
         L.append("!")
+    for rmap in sorted(cfg.route_maps.values(), key=lambda m: m.name):
+        for e in rmap.entries:
+            L.append(f"route-map {rmap.name} {e.action} {e.seq}")
+            if e.match_acl:
+                L.append(f" match ip address {e.match_acl}")
+            if e.set_interfaces:
+                L.append(f" set interface {' '.join(e.set_interfaces)}")
+            L.append("!")
     L.append("end")
     return "\n".join(L) + "\n"

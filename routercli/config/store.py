@@ -59,6 +59,9 @@ class Store:
     def exec(self, name: str) -> dict:
         return self.call("exec", name)
 
+    def frr(self, *queries: str) -> dict:
+        return self.call("frr", *queries)
+
     # -- read-only ---------------------------------------------------------
     def running(self) -> RouterConfig:
         d = _load(paths.RUNNING)
