@@ -716,7 +716,9 @@ end
 | `bundle: Network` and `myaddr ... hisaddr = ...` | Connected. If web pages still fail, check DNS: `show hosts`, `ping 1.1.1.1` vs `ping example.com` |
 
 After unplugging the modem, many ISPs block a new login for a minute or two; the router keeps
-retrying on its own.
+retrying on its own. When a connection drops while `ppp` is running, the router restarts the
+PPPoE client so that it reconnects cleanly; `show logging` then shows
+`%PPPOE-4-RECONNECT: dialer1 lost its PPPoE session, restarting the PPPoE client`.
 
 ### 8.7 Several ISPs: automatic failover and per-VLAN preference
 
@@ -830,7 +832,9 @@ and `ip route 0.0.0.0 0.0.0.0 dialer3 251`.
 How it behaves:
 
 * The switch happens when a PPPoE session goes down (ISP outage, cable, login refused) or comes
-  back. `ppp` checks the link every 10 seconds, so failover takes about 30-60 seconds.
+  back. If the ISP ends the session, the switch takes about a second. If the line dies
+  silently, `ppp` notices after missing its 10-second link checks, so about a minute. Traffic
+  moves back a few seconds after the preferred ISP is up again.
 * If the PPPoE session stays up but the ISP stops forwarding traffic behind it, the router
   does not notice (there is no `ip sla` probing).
 * Connections that were open through the failed ISP have to reconnect (their NAT address

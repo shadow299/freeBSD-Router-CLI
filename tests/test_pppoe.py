@@ -155,8 +155,8 @@ class TestLiveSteps(unittest.TestCase):
     def test_new_dialer_starts_ppp_only(self):
         steps = self.argvs(RouterConfig(), pppoe_config())
         self.assertIn("service ppp onestop dialer1", steps)
-        self.assertIn("service ppp start dialer1", steps)
-        self.assertLess(steps.index("service ppp onestop dialer1"), steps.index("service ppp start dialer1"))
+        self.assertIn("service ppp faststart dialer1", steps)
+        self.assertLess(steps.index("service ppp onestop dialer1"), steps.index("service ppp faststart dialer1"))
         self.assertFalse([s for s in steps if "dialer1" in s and s.startswith(("ifconfig", "route"))], steps)
 
     def test_unrelated_change_keeps_session(self):
@@ -166,16 +166,16 @@ class TestLiveSteps(unittest.TestCase):
         self.assertFalse([s for s in self.argvs(pppoe_config(), new) if "ppp" in s])
 
     def test_dialer_change_restarts(self):
-        self.assertIn("service ppp start dialer1", self.argvs(pppoe_config(), pppoe_config(ppp_password="new")))
+        self.assertIn("service ppp faststart dialer1", self.argvs(pppoe_config(), pppoe_config(ppp_password="new")))
         old = pppoe_config()
         new = pppoe_config()
         new.routes.append(StaticRoute("100.64.0.0/10", interface="dialer1"))
-        self.assertIn("service ppp start dialer1", self.argvs(old, new))
+        self.assertIn("service ppp faststart dialer1", self.argvs(old, new))
 
     def test_shutdown_and_removal_stop(self):
         steps = self.argvs(pppoe_config(), pppoe_config(shutdown=True))
         self.assertIn("service ppp onestop dialer1", steps)
-        self.assertNotIn("service ppp start dialer1", steps)
+        self.assertNotIn("service ppp faststart dialer1", steps)
         new = pppoe_config()
         del new.interfaces["dialer1"]
         new.routes = []

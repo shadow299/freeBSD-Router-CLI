@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from routercli.backend import apply, failover, paths
+from routercli.backend import apply, failover, paths, render_ppp
 from routercli.backend.system import CommandError, Runner, write_atomic
 from routercli.config.model import ConfigError, RouterConfig, is_dialer_name
 
@@ -198,15 +198,41 @@ def cmd_frr(names: list) -> dict:
     return {"ok": True, "outputs": outputs}
 
 
+RECOVER_DELAY = 5     # seconds an unexpectedly down dialer's ppp gets before it is restarted
+
+
+def _recover_dialer(runner: Runner, name: str, pid: int):
+    """Restart a ppp that lost its session but is still running (an intentional stop has exited by now).
+
+    After LCP echo loss FreeBSD ppp redials but keeps the bundle in the network phase with IPCP
+    closed, so it never passes traffic again; a fresh process always negotiates cleanly.
+    """
+    time.sleep(RECOVER_DELAY)
+    with apply.state_lock():
+        res = runner.run(["pgrep", "-f", render_ppp.ppp_pattern(name)], mutating=False, check=False)
+        if str(pid) not in res.output.split() or failover.recorded_state().get(name) != "down":
+            return None
+        msg = f"%PPPOE-4-RECONNECT: {name} lost its PPPoE session, restarting the PPPoE client"
+        runner.run(["logger", "-t", "router-cli", "-p", "daemon.notice", msg], check=False)
+        apply.run_steps(runner, apply.ppp_restart_steps(name))
+        return msg
+
+
 def cmd_ppp_route(args: list) -> dict:
-    """Called by ppp(8) from ppp.linkup/ppp.linkdown ('dialerN up|down') and after commits ('sync')."""
+    """Called by ppp(8) from ppp.linkup/ppp.linkdown ('dialerN up' / 'dialerN down PID') and after commits."""
     if args == ["sync"]:
         event = None
-    elif len(args) == 2 and is_dialer_name(args[0]) and args[1] in ("up", "down"):
+    elif (len(args) in (2, 3) and is_dialer_name(args[0]) and args[1] in ("up", "down")
+          and (len(args) == 2 or (args[1] == "down" and args[2].isdigit()))):
         event = (args[0], args[1])
     else:
-        return {"ok": False, "error": "usage: ppp-route {sync|dialerN up|down}"}
-    messages = failover.sync(Runner(), event)
+        return {"ok": False, "error": "usage: ppp-route {sync|dialerN up|dialerN down [PID]}"}
+    runner = Runner()
+    messages = failover.sync(runner, event)
+    if len(args) == 3:
+        msg = _recover_dialer(runner, args[0], int(args[2]))
+        if msg:
+            messages.append(msg)
     return {"ok": True, "message": "\n".join(messages) or "PPPoE failover routes unchanged"}
 
 
@@ -236,7 +262,7 @@ def main(argv=None) -> int:
         return 1
     if not args:
         print("usage: router-apply {commit|save-startup|erase-startup|exec NAME|frr QUERY...|ppp-restart NAME|"
-              "ppp-route {sync|dialerN up|down}|boot|init}", file=sys.stderr)
+              "ppp-route {sync|dialerN up|dialerN down [PID]}|boot|init}", file=sys.stderr)
         return 2
     cmd = args[0]
     try:

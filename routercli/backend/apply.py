@@ -114,7 +114,7 @@ def render_all(cfg: RouterConfig) -> dict:
         files[paths.RESOLV_CONF] = render_misc.render_resolv(cfg)
     if render_ppp.needed(cfg, read_file(paths.PPP_CONF)):
         files[paths.PPP_CONF] = render_ppp.render(cfg)
-    if failover.needed(cfg) or failover.owns(read_file(paths.PPP_LINKUP)):
+    if failover.hooks_needed(cfg) or failover.owns(read_file(paths.PPP_LINKUP)):
         files[paths.PPP_LINKUP] = failover.render_hook(cfg, "up")
         files[paths.PPP_LINKDOWN] = failover.render_hook(cfg, "down")
         files[paths.FAILOVER_PLAN] = failover.render_plan(cfg)
@@ -301,7 +301,9 @@ def _iface_steps(old: RouterConfig, new: RouterConfig) -> list:
 def ppp_restart_steps(name: str) -> list:
     return [Step(f"stop PPPoE {name}", ["service", "ppp", "onestop", name], tolerate=True,
                  wait_exit=render_ppp.ppp_pattern(name)),
-            Step(f"start PPPoE {name}", ["service", "ppp", "start", name])]
+            # rc.d/ppp has no per-profile pidfile: a plain 'start' refuses while any other
+            # dialer's ppp is running, so skip that check with 'faststart'.
+            Step(f"start PPPoE {name}", ["service", "ppp", "faststart", name])]
 
 
 def _ppp_steps(old: RouterConfig, new: RouterConfig) -> list:

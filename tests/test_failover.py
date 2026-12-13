@@ -2,6 +2,7 @@
 
     python3 -m unittest tests.test_failover -v
 """
+import contextlib
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -97,9 +99,17 @@ class TestRender(unittest.TestCase):
 
     def test_hooks_plan_and_sysctl(self):
         c = multiwan()
-        up = failover.render_hook(c, "up")
+        up, down = failover.render_hook(c, "up"), failover.render_hook(c, "down")
         for d in DIALERS:
             self.assertIn(f"{d}:\n !bg /usr/local/libexec/router-apply ppp-route {d} up\n", up)
+            self.assertIn(f"{d}:\n !bg /usr/local/libexec/router-apply ppp-route {d} down PROCESSID\n", down)
+        single = multiwan(("dialer1",))
+        single.route_maps.clear()
+        for itf in single.interfaces.values():
+            itf.policy = None
+        self.assertFalse(failover.needed(single))
+        self.assertTrue(failover.hooks_needed(single))     # PPPoE recovery even without failover
+        self.assertIn("ppp-route dialer1 down PROCESSID", failover.render_hook(single, "down"))
         self.assertEqual(failover.plan(c)["groups"], [
             {"fib": 0, "prefix": "0.0.0.0/0", "order": list(DIALERS), "sources": []},
             {"fib": 1, "prefix": "0.0.0.0/0", "order": ["dialer1", "dialer2", "dialer3"],
@@ -148,7 +158,8 @@ class FakeRunner:
             iface = self.routes.get(int(argv[4]))
             if not iface:
                 return Result(1, "route: route has not been found\n")
-            return Result(0, f"   route to: default\ndestination: default\n       mask: default\n  interface: {iface}\n")
+            return Result(0, f"   route to: 0.0.0.0\ndestination: 0.0.0.0\n       mask: 0.0.0.0\n"
+                             f"        fib: {argv[4]}\n  interface: {iface}\n      flags: <UP,DONE,STATIC>\n")
         if argv[:3] == ["route", "-n", "change"]:
             if int(argv[4]) not in self.routes:
                 return Result(1, "route: writing to routing socket: No such process\n")
@@ -165,7 +176,7 @@ class TestSync(unittest.TestCase):
         self.plan = failover.plan(multiwan())
 
     def sync(self, runner, event=None):
-        return failover.sync(runner, event, plan_data=self.plan, lock=False)
+        return failover.sync(runner, event, plan_data=self.plan, lock=False, persist=False)
 
     def test_initial_routes_follow_preferences(self):
         r = FakeRunner({d: True for d in DIALERS}, {})
@@ -180,7 +191,11 @@ class TestSync(unittest.TestCase):
         self.assertIn("pfctl -k 192.168.10.0/24", r.calls)
         self.assertNotIn("pfctl -k 192.168.30.0/24", r.calls)
         self.assertEqual(len(msgs), 2)
-        self.assertTrue(any("now via dialer2, was dialer1" in m for m in msgs))
+        self.assertTrue(all("was dialer1" in m for m in msgs))
+        r.calls.clear()
+        r.up["dialer1"] = False
+        self.assertEqual(self.sync(r), [])                              # nothing changed: no log, no flush
+        self.assertFalse([c for c in r.calls if c.startswith(("pfctl", "route -n change"))])
         r.calls.clear()
         self.sync(r, ("dialer1", "up"))
         self.assertEqual(r.routes, {0: "dialer1", 1: "dialer1", 2: "dialer2"})
@@ -195,13 +210,59 @@ class TestSync(unittest.TestCase):
         self.assertEqual(r.routes, {})
         self.assertIn("route -n delete -fib 2 default", r.calls)
 
+    def test_recorded_events_override_stale_interface(self):
+        # After LCP echo loss the tun keeps its address and UP flag: only the hook event tells.
+        tmp = tempfile.mkdtemp(prefix="rcli-fo-state-")
+        try:
+            with unittest.mock.patch.object(failover.paths, "DIALER_STATE", os.path.join(tmp, "state.json")):
+                r = FakeRunner({d: True for d in DIALERS}, {0: "dialer1", 1: "dialer1", 2: "dialer2"})
+                failover.sync(r, ("dialer1", "down"), plan_data=self.plan, lock=False)
+                self.assertEqual(failover.recorded_state(), {"dialer1": "down"})
+                failover.sync(r, ("dialer3", "up"), plan_data=self.plan, lock=False)
+                self.assertEqual(r.routes, {0: "dialer2", 1: "dialer2", 2: "dialer2"})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestRecovery(unittest.TestCase):
+    def run_recover(self, pgrep_pids, recorded):
+        from routercli.backend import helper
+
+        class R:
+            calls = []
+
+            def run(self, argv, mutating=True, check=True, **kw):
+                self.calls.append(" ".join(argv))
+                return Result(0, pgrep_pids if argv[0] == "pgrep" else "")
+
+        r = R()
+        with unittest.mock.patch.object(helper.time, "sleep"), \
+             unittest.mock.patch.object(helper.apply, "state_lock", return_value=contextlib.nullcontext()), \
+             unittest.mock.patch.object(helper.failover, "recorded_state", return_value=recorded), \
+             unittest.mock.patch.object(helper.apply, "run_steps") as run_steps:
+            msg = helper._recover_dialer(r, "dialer2", 4242)
+        return msg, run_steps, r.calls
+
+    def test_still_running_and_down_is_restarted(self):
+        msg, run_steps, calls = self.run_recover("4242\n", {"dialer2": "down"})
+        self.assertIn("restarting the PPPoE client", msg)
+        steps = [" ".join(s.argv) for s in run_steps.call_args[0][1]]
+        self.assertEqual(steps, ["service ppp onestop dialer2", "service ppp faststart dialer2"])
+
+    def test_stopped_or_recovered_is_left_alone(self):
+        for pids, rec in (("", {"dialer2": "down"}),            # ppp exited: intentional stop
+                          ("4242\n", {"dialer2": "up"})):       # reconnected by itself
+            msg, run_steps, _ = self.run_recover(pids, rec)
+            self.assertIsNone(msg)
+            run_steps.assert_not_called()
+
 
 class TestCommitSteps(unittest.TestCase):
     def test_sync_and_cleanup_steps(self):
         steps = [" ".join(s.argv) for s in apply.live_steps(RouterConfig(), multiwan(), set())]
         self.assertIn("/usr/local/libexec/router-apply ppp-route sync", steps)
         self.assertGreater(steps.index("/usr/local/libexec/router-apply ppp-route sync"),
-                           steps.index("service ppp start dialer3"))
+                           steps.index("service ppp faststart dialer3"))
         new = multiwan()
         new.route_maps.clear()
         for itf in new.interfaces.values():

@@ -36,6 +36,7 @@ PENDING_CONFIRM = os.path.join(STATE_DIR, "pending-confirm.json")
 LOCK_FILE = os.path.join(STATE_DIR, ".lock")
 FAILOVER_PLAN = os.path.join(STATE_DIR, "failover.json")
 FAILOVER_LOCK = os.path.join(STATE_DIR, ".failover.lock")
+DIALER_STATE = p("/var/run/router-cli-dialers.json")   # last ppp.linkup/linkdown event per dialer
 COMMAND_LOG = os.path.join(STATE_DIR, "sandbox-commands.log")
 
 ARCHIVE_MAX = 30
