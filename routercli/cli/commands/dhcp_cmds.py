@@ -108,17 +108,18 @@ def no_lease(s, a, neg):
            no=True)
 def static_bind(s, a, neg):
     pool = _pool(s)
-    pool.bindings = [b for b in pool.bindings if b["mac"] != a["mac"]]
+    others = [b for b in pool.bindings if b["mac"] != a["mac"]]
     if neg:
+        pool.bindings = others
         return
     if "hostname" in a and not HOSTNAME_RE.match(a["hostname"]):
         s.error("% Invalid hostname")
-    if any(b["ip"] == a["addr"] for b in pool.bindings):
+    if any(b["ip"] == a["addr"] for b in others):
         s.error(f"% {a['addr']} is already bound to another MAC address")
     b = {"mac": a["mac"], "ip": a["addr"]}
     if "hostname" in a:
         b["hostname"] = a["hostname"]
-    pool.bindings.append(b)
+    pool.bindings = others + [b]
 
 
 @R.command("static-bind <mac:mac>", DH, no_only=True)

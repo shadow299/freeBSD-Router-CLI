@@ -4,7 +4,6 @@ import ipaddress
 import json
 import os
 import platform
-import re
 import sys
 import time
 
@@ -13,6 +12,7 @@ from routercli.backend import paths, render_ppp
 from routercli.backend.render_dnsmasq import pool_ranges
 from routercli.cli import modes as M
 from routercli.cli import routing_show as RS
+from routercli.cli import system_show as SS
 from routercli.cli.commands import registry as R
 from routercli.config import showrun
 
@@ -112,30 +112,25 @@ def show_users(s, a, neg):
     s.print(s.run_local(["who"]))
 
 
-def parse_ifconfig(text):
-    out, cur = [], None
-    for line in text.splitlines():
-        if line and not line[0].isspace() and ":" in line:
-            name = line.split(":", 1)[0]
-            flags = re.search(r"<([^>]*)>", line)
-            mtu = re.search(r"\bmtu (\d+)", line)
-            cur = {"name": name, "flags": (flags.group(1).split(",") if flags else []), "inet": [], "status": "",
-                   "peer": "", "mtu": mtu.group(1) if mtu else ""}
-            out.append(cur)
-        elif cur is not None:
-            parts = line.split()
-            if parts and parts[0] == "inet":
-                cur["inet"].append(parts[1])
-                if len(parts) > 3 and parts[2] == "-->" and not cur["peer"]:
-                    cur["peer"] = parts[3]
-            elif parts and parts[0] == "status:":
-                cur["status"] = " ".join(parts[1:])
-    return out
+parse_ifconfig = SS.parse_ifconfig
 
 
 @R.command("show interfaces [<ifname:iface>]", EX, help="Interface status and configuration")
 def show_interfaces(s, a, neg):
-    s.print(s.run_local(["ifconfig", "-v", a["ifname"]] if "ifname" in a else ["ifconfig", "-a"]))
+    cfg = s.running
+    text = s.run_local(["ifconfig", "-v", a["ifname"]] if "ifname" in a else ["ifconfig", "-a"])
+    entries = parse_ifconfig(text) if not text.startswith("%") else []
+    if not entries:
+        if "ifname" in a and a["ifname"] in cfg.interfaces and cfg.interfaces[a["ifname"]].is_dialer:
+            entries = [SS.parse_ifconfig(f"{a['ifname']}: flags=0<> mtu 1492")[0]]
+        elif text.strip():
+            s.error(text.strip() if text.startswith("%") else f"% {text.strip().splitlines()[-1]}")
+    if "ifname" not in a:
+        seen = {e["name"] for e in entries}
+        entries += [SS.parse_ifconfig(f"{d.name}: flags=0<> mtu 1492")[0] for d in cfg.dialers()
+                    if d.name not in seen]       # ppp creates dialer interfaces only while it runs
+    counters = SS.if_counters(_json(s.run_local(["netstat", "--libxo", "json", "-ibn"])))
+    s.print(*SS.render_interfaces(entries, counters, cfg.interfaces))
 
 
 @R.command("show ip interface brief", EX, help="Brief summary of IP status and configuration")
@@ -241,17 +236,30 @@ def show_ip_route(s, a, neg):
 
 @R.command("show ipv6 route", EX, help="IPv6 routing table")
 def show_ipv6_route(s, a, neg):
-    s.print(s.run_local(["netstat", "-rn", "-f", "inet6"]))
+    routes = None
+    if s.running.bgp:
+        res = s.store.frr("route6")
+        out = res.get("outputs", {}) if res.get("ok") else {}
+        if out.get("route6", "").strip():
+            routes = SS.routes6_from_frr(_json(out["route6"]))
+    if routes is None:
+        routes = SS.routes6_from_netstat(_json(s.run_local(["netstat", "--libxo", "json", "-rn", "-f", "inet6"])))
+    s.print(*SS.render_ipv6_route_table(routes))
 
 
 @R.command("show ( arp | ip arp )", EX, help="ARP table")
 def show_arp(s, a, neg):
-    s.print(s.run_local(["arp", "-an"]))
+    s.print(*SS.render_arp(_json(s.run_local(["arp", "--libxo", "json", "-an"]))))
 
 
 @R.command("show ntp associations", EX, help="NTP associations")
 def show_ntp(s, a, neg):
-    s.print(s.run_local(["ntpq", "-pn"]))
+    text = s.run_local(["ntpq", "-pn"])
+    lines = SS.render_ntp(text, set(s.running.ntp_servers))
+    if lines is None:
+        s.error("%NTP is not enabled." if not s.running.ntp_servers else
+                f"% NTP daemon is not responding: {text.strip() or 'no answer'}")
+    s.print(*lines)
 
 
 @R.command("show hosts", EX, help="IP domain-name, lookup style, nameservers, and host table")

@@ -22,13 +22,14 @@ def render(cfg: RouterConfig) -> str:
          f"hostname {cfg.hostname}", "log syslog informational", "service integrated-vtysh-config", "!"]
     if cfg.ospf:
         o = cfg.ospf
+        # ospfd only knows passive per interface; 'passive-interface IFNAME' is deprecated there.
+        for name, on in [(i, True) for i in o.passive] + [(i, False) for i in o.non_passive]:
+            L += [f"interface {name}", f" {'' if on else 'no '}ip ospf passive", "!"]
         L.append("router ospf")
         if o.router_id:
             L.append(f" ospf router-id {o.router_id}")
         if o.passive_default:
             L.append(" passive-interface default")
-        for i in o.passive:
-            L.append(f" passive-interface {i}")
         for n in o.networks:
             L.append(f" network {n['prefix']} area {n['area']}")
         for r in o.redistribute:
@@ -41,10 +42,15 @@ def render(cfg: RouterConfig) -> str:
         L += ["router rip", f" version {r.version}"]
         for n in r.networks:
             L.append(f" network {n}")
+        if r.passive_default:
+            L.append(" passive-interface default")
         for i in r.passive:
             L.append(f" passive-interface {i}")
+        for i in r.non_passive:
+            L.append(f" no passive-interface {i}")
         for x in r.redistribute:
-            L.append(f" redistribute {_REDIST[x]}")
+            metric = r.redistribute_metric.get(x)
+            L.append(f" redistribute {_REDIST[x]}" + (f" metric {metric}" if metric else ""))
         if r.default_originate:
             L.append(" default-information originate")
         L.append("!")

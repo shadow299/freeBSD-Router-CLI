@@ -164,6 +164,8 @@ def render(cfg: RouterConfig, header: str = "") -> str:
             L.append(" passive-interface default")
         for i in o.passive:
             L.append(f" passive-interface {i}")
+        for i in o.non_passive:
+            L.append(f" no passive-interface {i}")
         for n in o.networks:
             L.append(f" network {net_text(n['prefix'], 'wild')} area {n['area']}")
         for r in o.redistribute:
@@ -176,10 +178,15 @@ def render(cfg: RouterConfig, header: str = "") -> str:
         L += ["router rip", f" version {r.version}"]
         for n in r.networks:
             L.append(f" network {ipaddress.IPv4Network(n).network_address}")
+        if r.passive_default:
+            L.append(" passive-interface default")
         for i in r.passive:
             L.append(f" passive-interface {i}")
+        for i in r.non_passive:
+            L.append(f" no passive-interface {i}")
         for x in r.redistribute:
-            L.append(f" redistribute {x}")
+            metric = r.redistribute_metric.get(x)
+            L.append(f" redistribute {x}" + (f" metric {metric}" if metric else ""))
         if r.default_originate:
             L.append(" default-information originate")
         L.append("!")

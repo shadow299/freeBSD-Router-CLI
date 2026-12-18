@@ -7,6 +7,9 @@ result.
 > Every example in this file is tested automatically (`tests/test_examples.py`), so the
 > commands below are known to be accepted exactly as written.
 
+> Related guides: [DEPLOYMENT.md](DEPLOYMENT.md) builds one complete router from an empty box,
+> step by step; [COMMANDS.md](COMMANDS.md) explains every single command in detail.
+
 ## Contents
 
 1. [Before you start](#1-before-you-start)

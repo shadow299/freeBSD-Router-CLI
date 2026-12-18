@@ -302,6 +302,7 @@ class Ospf:
     networks: list = field(default_factory=list)          # [{"prefix": "10.0.0.0/24", "area": "0"}]
     passive: list = field(default_factory=list)
     passive_default: bool = False
+    non_passive: list = field(default_factory=list)      # exceptions to passive_default
     redistribute: list = field(default_factory=list)
     default_originate: bool = False
     default_originate_always: bool = False
@@ -316,7 +317,7 @@ class Ospf:
             if not area.isdigit():
                 check_v4(area)
             n["area"] = area
-        for i in self.passive:
+        for i in self.passive + self.non_passive:
             check_iface(i)
         for r in self.redistribute:
             _check(r in REDIST and r != "ospf", f"ospf: cannot redistribute {r!r}")
@@ -331,16 +332,22 @@ class Rip:
     version: int = 2
     networks: list = field(default_factory=list)          # ["10.0.0.0/8"]
     passive: list = field(default_factory=list)
+    passive_default: bool = False
+    non_passive: list = field(default_factory=list)      # exceptions to passive_default
     redistribute: list = field(default_factory=list)
+    redistribute_metric: dict = field(default_factory=dict)   # source -> metric (1-16)
     default_originate: bool = False
 
     def validate(self) -> None:
         _check(self.version in (1, 2), "RIP version must be 1 or 2")
         self.networks = [check_net(n, 4) for n in self.networks]
-        for i in self.passive:
+        for i in self.passive + self.non_passive:
             check_iface(i)
         for r in self.redistribute:
             _check(r in REDIST and r != "rip", f"rip: cannot redistribute {r!r}")
+        for r, m in self.redistribute_metric.items():
+            _check(r in self.redistribute and isinstance(m, int) and 1 <= m <= 16,
+                   f"rip: invalid redistribute metric for {r!r}")
 
     @classmethod
     def from_dict(cls, d: dict) -> "Rip":

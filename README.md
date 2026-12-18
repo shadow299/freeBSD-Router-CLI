@@ -34,7 +34,9 @@ edge1#write memory
 | [docs/EXAMPLES.md](docs/EXAMPLES.md) | **Beginner guide with tested examples for every topic** (modes, interfaces, PPPoE, DHCP, DNS, VLANs, NAT, ACLs, routing, rollback, troubleshooting, full recipes) |
 | [image/](image/) | Installer image builder: [build-image.sh](image/build-image.sh) (minimal FreeBSD `stable/15` + router-cli + offline packages → `.img`/`.iso` for amd64/arm64), [src.conf](image/src.conf), [installer/](image/installer/) (bsdinstall hook, post-install, quick setup) |
 | [docs/BUILDING_FREEBSD.md](docs/BUILDING_FREEBSD.md) | **Beginner step-by-step guide**: build the installer image, write the USB stick, install the router |
-| [docs/COMMANDS.md](docs/COMMANDS.md) | Full command reference (generated from the grammar) |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | **Beginner deployment guide**: plan, install and build a complete home/office router step by step (PPPoE or DHCP WAN, LAN + DHCP, guest and IoT VLANs, firewall, port forward, backup, second ISP) — every block is tested |
+| [docs/COMMANDS.md](docs/COMMANDS.md) | **Detailed command reference**: every command with plain-English explanation, parameters, tested example, undo and tips (generated from [tools/cmdref/](tools/cmdref/)) |
+| [docs/DEVELOPER.md](docs/DEVELOPER.md) | **Developer guide**: architecture, commit flow, how to add a command end to end (worked example), testing and documentation duties |
 | [tests/](tests/) | End-to-end tests in sandbox mode |
 
 ## Architecture and security model
@@ -287,11 +289,13 @@ python3 -c 'import sys,json;sys.path.insert(0,".");from routercli.auth import ha
   | python3 -I bin/router-apply init
 .venv/bin/python -I bin/router-cli                  # interactive; enable secret: cisco123
 python3 -m unittest discover -s tests -v             # test suite (CLI, EXAMPLES.md, image/installer scripts)
-python3 tools/gen_command_reference.py               # refresh docs/COMMANDS.md
+python3 tools/check_command_docs.py                  # run every example in tools/cmdref/ (command docs)
+python3 tools/gen_command_reference.py               # refresh docs/COMMANDS.md from tools/cmdref/
 ```
 
 Rendered files land in `$ROUTERCLI_SANDBOX/etc/...`; commands that would have run are in
-`$ROUTERCLI_SANDBOX/var/db/router-cli/sandbox-commands.log`.
+`$ROUTERCLI_SANDBOX/var/db/router-cli/sandbox-commands.log`. New commands need an entry in
+`tools/cmdref/`; see [docs/DEVELOPER.md](docs/DEVELOPER.md).
 
 ## Notes and limitations
 

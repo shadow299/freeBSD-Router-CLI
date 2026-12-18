@@ -43,6 +43,7 @@ EXEC = {
 # Read-only FRR state the CLI renders in Cisco IOS format. name -> vtysh command
 FRR_QUERIES = {
     "route": "show ip route json",
+    "route6": "show ipv6 route json",
     "ospf": "show ip ospf json",
     "ospf-route": "show ip ospf route json",
     "ospf-neighbor": "show ip ospf neighbor json",

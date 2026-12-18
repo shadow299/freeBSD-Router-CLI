@@ -35,18 +35,23 @@ def ospf_no_rid(s, a, neg):
     s.cfg.ospf.router_id = None
 
 
+def _area_id(area: str) -> int:
+    return int(area) if area.isdigit() else int(ipaddress.IPv4Address(area))
+
+
 @R.command("network <net:ipv4> <wild:wildcard> area <area:area>", OSPF, help="Enable routing on an IP network",
            no=True)
 def ospf_network(s, a, neg):
     prefix = str(ipaddress.IPv4Network(f"{a['net']}/{a['wild']}", strict=False))
-    entry = {"prefix": prefix, "area": a["area"]}
+    area = _area_id(a["area"])
     nets = s.cfg.ospf.networks
+    same = [n for n in nets if n["prefix"] == prefix]
     if neg:
-        s.cfg.ospf.networks = [n for n in nets if n != entry]
-    elif entry not in nets:
-        if any(n["prefix"] == prefix for n in nets):
+        s.cfg.ospf.networks = [n for n in nets if not (n in same and _area_id(n["area"]) == area)]
+    elif not any(_area_id(n["area"]) == area for n in same):
+        if same:
             s.error(f"% Network {prefix} is already configured in another area")
-        nets.append(entry)
+        nets.append({"prefix": prefix, "area": a["area"]})
 
 
 @R.command("passive-interface ( default | <ifname:iface> )", OSPF + RIP,
@@ -54,11 +59,14 @@ def ospf_network(s, a, neg):
 def passive(s, a, neg):
     proto = s.cfg.ospf if s.mode == M.OSPF else s.cfg.rip
     if a.get("default"):
-        if s.mode != M.OSPF:
-            s.error("% 'passive-interface default' is only supported for OSPF")
         proto.passive_default = not neg
+        # Like IOS: the per-interface lines of the old default no longer mean anything.
+        proto.passive, proto.non_passive = [], []
         return
-    _toggle(proto.passive, a["ifname"], neg)
+    if proto.passive_default:
+        _toggle(proto.non_passive, a["ifname"], not neg)
+    else:
+        _toggle(proto.passive, a["ifname"], neg)
 
 
 @R.command("redistribute {src:connected|static|rip|bgp} [subnets]", OSPF,
@@ -88,7 +96,12 @@ def rip_network(s, a, neg):
 @R.command("redistribute {src:connected|static|ospf|bgp} [metric <m:int(1-16)>]", RIP,
            help="Redistribute information from another routing protocol", no=True)
 def rip_redist(s, a, neg):
-    _toggle(s.cfg.rip.redistribute, a["src"], neg)
+    rip = s.cfg.rip
+    _toggle(rip.redistribute, a["src"], neg)
+    if neg or "m" not in a:
+        rip.redistribute_metric.pop(a["src"], None)
+    else:
+        rip.redistribute_metric[a["src"]] = a["m"]
 
 
 @R.command("default-information originate", RIP, help="Distribute a default route", no=True)

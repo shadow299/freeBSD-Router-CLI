@@ -155,7 +155,8 @@ class Session:
     def helper(self, name):
         res = self.store.exec(name)
         out = res.get("output") or res.get("error") or ""
-        self.print(out.rstrip() or "%% no output")
+        if out.strip():
+            self.print(out.rstrip())
 
     def interface_names(self):
         now = time.time()
