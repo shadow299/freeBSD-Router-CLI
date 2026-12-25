@@ -280,6 +280,15 @@ sysrc -q routercli_enable=YES >/dev/null
 # Kernel modules used by the appliance (also loaded on demand by rc).
 sysrc -q kld_list+="pf pflog if_vlan" >/dev/null 2>&1 || true
 
+# IP forwarding ('ip routing' is on by default). rc.conf gateway_enable is only read
+# at boot, so also switch it on now. On an upgrade the existing configuration decides:
+# commit and the boot hook keep the kernel in line with 'ip routing'.
+if [ ! -f /var/db/router-cli/running-config.json ]; then
+    msg "Enabling IPv4 forwarding (gateway_enable)"
+    sysrc -q gateway_enable=YES >/dev/null
+    sysctl net.inet.ip.forwarding=1 >/dev/null 2>&1 || true
+fi
+
 # --------------------------------------------------------------------------
 # Packet processing on all CPU cores (netisr):
 #   net.isr.dispatch=deferred  hand packets to netisr worker threads instead of

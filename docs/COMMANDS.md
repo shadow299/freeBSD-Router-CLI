@@ -1143,6 +1143,10 @@ end
 
 **To undo:** `no ip routing` (only for special cases, e.g. a lab box that must not route).
 
+**Good to know:**
+
+* The setting is applied to the kernel (`net.inet.ip.forwarding`) immediately, on every commit and at every boot, so no reboot or manual `sysctl` is needed.
+
 **See also:** [ipv6 unicast-routing](#ipv6-unicast-routing), [show ip route](#show-ip-route)
 
 ### ntp server

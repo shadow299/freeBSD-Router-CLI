@@ -212,6 +212,8 @@ DOCS = {
             "end",
         ],
         "undo": "`no ip routing` (only for special cases, e.g. a lab box that must not route).",
+        "notes": ["The setting is applied to the kernel (`net.inet.ip.forwarding`) immediately, on "
+                  "every commit and at every boot, so no reboot or manual `sysctl` is needed."],
         "see": ["ipv6 unicast-routing", "show ip route [{proto:connected|static|rip|ospf|bgp}]"],
     },
     "ipv6 unicast-routing": {

@@ -133,6 +133,11 @@ def cmd_boot() -> dict:
     with apply.state_lock():
         if apply.load_json(paths.PENDING_CONFIRM):
             return _rollback_pending("boot-time rollback of unconfirmed commit")
+        runner = Runner()
+        steps = apply.forwarding_steps(runner, apply.load_config(paths.RUNNING) or RouterConfig())
+        apply.run_steps(runner, steps, best_effort=True)
+    if steps:
+        return {"ok": True, "message": "set " + ", ".join(s.argv[1] for s in steps)}
     return {"ok": True, "message": "nothing to do"}
 
 

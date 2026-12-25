@@ -361,6 +361,28 @@ def _wait_exit(runner: Runner, pattern: str, timeout: float = 15.0) -> None:
     time.sleep(1)
 
 
+FORWARDING_SYSCTLS = (("ip routing", "net.inet.ip.forwarding", "ip_routing"),
+                      ("ipv6 routing", "net.inet6.ip6.forwarding", "ipv6_routing"))
+
+
+def forwarding_steps(runner: Runner, cfg: RouterConfig) -> list:
+    """Make the kernel's forwarding switches match the config.
+
+    rc.conf gateway_enable is only read at boot, so a router that has not rebooted since
+    install (or since the first commit) would otherwise keep forwarding disabled.
+    """
+    steps = []
+    if runner.sandbox:
+        return steps
+    for label, oid, attr in FORWARDING_SYSCTLS:
+        want = int(bool(getattr(cfg, attr)))
+        res = runner.run(["sysctl", "-n", oid], mutating=False, check=False)
+        current = res.output.strip()
+        if res.rc == 0 and not res.skipped and current.isdigit() and int(current) != want:
+            steps.append(Step(label, ["sysctl", f"{oid}={want}"]))
+    return steps
+
+
 def live_steps(old: RouterConfig, new: RouterConfig, changed: set, managed_frr=None) -> list:
     steps = []
     old_host = f"{old.hostname}.{old.domain_name}" if old.domain_name else old.hostname
@@ -479,6 +501,7 @@ def commit(new: RouterConfig, user: str, comment: str = "", runner: Optional[Run
         write_rendered(path, files[path])
 
     steps = live_steps(old, new, changed, managed_frr)
+    steps += [s for s in forwarding_steps(runner, new) if s.argv not in [x.argv for x in steps]]
     try:
         run_steps(runner, steps)
     except ApplyError:
